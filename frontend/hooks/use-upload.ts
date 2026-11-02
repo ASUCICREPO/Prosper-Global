@@ -34,6 +34,19 @@ export function useUpload(): UseUploadReturn {
     try {
       const result = await uploadAudio(file, metadata);
       setUploadedAssessmentId(result.assessmentId);
+
+      // Persist to sessionStorage so the pipeline page can auto-track this assessment
+      try {
+        const key = 'acorn_tracked_assessments';
+        const existing: string[] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+        if (!existing.includes(result.assessmentId)) {
+          existing.push(result.assessmentId);
+          sessionStorage.setItem(key, JSON.stringify(existing));
+        }
+      } catch {
+        // sessionStorage unavailable (SSR) — ignore
+      }
+
       setStatus('success');
     } catch (err: unknown) {
       const apiError = err as ApiError;

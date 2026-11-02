@@ -1,0 +1,7 @@
+{
+  "task_id": "task-acorn-frontend",
+  "task_description": "Build the ACoRN Next.js frontend dashboard: downgrade to Next.js 15.3.3, configure Amplify v6 auth with Cognito, create layout with responsive sidebar, implement upload form for audio files, pipeline status tracker with polling, reports viewer, and all App Router pages. All code under frontend/ directory.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}
