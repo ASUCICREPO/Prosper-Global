@@ -83,6 +83,7 @@ function AssessmentCard({ assessment }: { assessment: Assessment }) {
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
+          data-testid={`assessment-expand-${assessment.id}`}
           className="flex h-11 min-h-[44px] w-11 min-w-[44px] items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-700"
           aria-label={expanded ? 'Collapse stage details' : 'Expand stage details'}
           aria-expanded={expanded}

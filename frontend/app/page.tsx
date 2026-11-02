@@ -88,6 +88,7 @@ export default function DashboardPage() {
             type="button"
             onClick={fetchDashboardData}
             disabled={isLoading}
+            data-testid="dashboard-refresh-btn"
             className="flex h-11 min-h-[44px] items-center gap-2 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
             aria-label="Refresh dashboard"
           >

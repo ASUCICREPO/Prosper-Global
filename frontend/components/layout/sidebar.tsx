@@ -85,6 +85,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
           <button
             type="button"
             aria-label="Close navigation menu"
+            data-testid="sidebar-close-btn"
             onClick={onClose}
             className="flex h-11 w-11 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700"
           >
