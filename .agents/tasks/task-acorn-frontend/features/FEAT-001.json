@@ -1,0 +1,36 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Project foundation: downgrade Next.js 16→15.3.3, install all dependencies (aws-amplify, @aws-amplify/ui-react, react-icons), create directory structure, TypeScript types, app config, API client, ACoRN theme in globals.css, and .env.local.example. This FEAT has no dependencies on other FEATs — it establishes the skeleton that FEAT-002 and FEAT-003 build on.",
+  "status": "completed",
+  "steps": [
+    "1. Rewrite frontend/package.json: set next to '15.3.3', keep react '19.2.0' and react-dom '19.2.0'. Add dependencies: 'aws-amplify' (latest 6.x), '@aws-amplify/ui-react' (latest 6.x), 'react-icons' (latest 5.x). Pin eslint-config-next to '15.3.3' in devDependencies. Keep all other devDependencies as-is.",
+    "2. Delete frontend/package-lock.json, then run 'npm install' in the frontend directory. If peer-dep conflicts arise with React 19, use --legacy-peer-deps. Verify 'npm ls next' shows 15.3.3 and 'npm ls aws-amplify' shows 6.x.",
+    "3. Create directories under frontend/: components/auth/, components/upload/, components/pipeline/, components/reports/, components/layout/, hooks/, contexts/, lib/, types/. Create a placeholder .gitkeep in each leaf directory so git tracks them.",
+    "4. Create frontend/types/index.ts with these types: Assessment (id: string, status: string, language: string, location: string, interviewer: string, createdAt: string, stages: PipelineStage[]), PipelineStage (name: string, status: 'pending'|'in-progress'|'complete'|'failed', startedAt?: string, completedAt?: string), Report (id: string, assessmentId: string, location: string, generatedAt: string, htmlUrl: string, summary: string), UploadMetadata (language: SupportedLanguage, interviewer: string, location: string, date: string, notes?: string), ApiError (message: string, statusCode?: number), SupportedLanguage = 'fr-FR'|'es-US'|'sw-KE'|'ar-AE'|'my-MM', SUPPORTED_LANGUAGES const array with label/value pairs.",
+    "5. Create frontend/lib/config.ts: export a config object reading all 5 NEXT_PUBLIC_ env vars. In production (NODE_ENV==='production'), throw if NEXT_PUBLIC_API_URL is missing. For local dev, provide empty string fallbacks with console.warn. Export the config as default.",
+    "6. Create frontend/lib/api.ts: helper function apiRequest(path, options) that builds full URL from config.apiUrl, attaches Authorization header via fetchAuthSession() from aws-amplify/auth, sets AbortController with 30s timeout, parses JSON response, maps errors to user-friendly messages. Then export 5 functions: uploadAudio(file: File, metadata: UploadMetadata), getStatus(assessmentId: string), getReports(), getReport(reportId: string), startPipeline(assessmentId: string). Each calls apiRequest with correct method/path/body.",
+    "7. Replace frontend/app/globals.css: @import 'tailwindcss'; @theme inline block with --color-primary: #2563eb, --color-primary-dark: #1d4ed8, --color-success: #16a34a, --color-warning: #d97706, --color-error: #dc2626, --color-neutral-50 through --color-neutral-900 gray scale, plus font variables for Geist. Body styles: bg background, text foreground, font-sans. Keep dark mode media query.",
+    "8. Create frontend/.env.local.example with all 5 env vars as documented placeholders with comments: NEXT_PUBLIC_API_URL, NEXT_PUBLIC_AWS_REGION, NEXT_PUBLIC_USER_POOL_ID, NEXT_PUBLIC_USER_POOL_CLIENT_ID, NEXT_PUBLIC_IDENTITY_POOL_ID.",
+    "9. Verify: run 'npx tsc --noEmit' in frontend/ — must pass with no errors."
+  ],
+  "acceptance_criteria": [
+    "npm ls next shows version 15.3.3",
+    "npm ls aws-amplify shows version 6.x",
+    "npm ls @aws-amplify/ui-react shows version 6.x", 
+    "npm ls react-icons shows version 5.x",
+    "All directories (components/auth, components/upload, components/pipeline, components/reports, components/layout, hooks, contexts, lib, types) exist under frontend/",
+    "frontend/types/index.ts exports Assessment, PipelineStage, Report, UploadMetadata, ApiError, SupportedLanguage types",
+    "frontend/lib/config.ts exports config object with all 5 env vars",
+    "frontend/lib/api.ts exports uploadAudio, getStatus, getReports, getReport, startPipeline functions",
+    "frontend/app/globals.css contains ACoRN theme colors in @theme block",
+    "frontend/.env.local.example contains all 5 NEXT_PUBLIC_ vars",
+    "npx tsc --noEmit passes with exit code 0"
+  ],
+  "verification": [
+    "Run 'npm ls next' in frontend/ and confirm output shows 15.3.3",
+    "Run 'npx tsc --noEmit' in frontend/ and confirm exit code 0"
+  ],
+  "blocked_reason": null,
+  "findings": "eslint.config.mjs was rewritten from Next.js 16 format to Next.js 15 FlatCompat pattern (uses @eslint/eslintrc). aws-amplify installed at 6.22.2, @aws-amplify/ui-react at 6.15.7, react-icons at 5.7.0. tsconfig.json jsx was auto-changed to 'preserve' by next build (Next.js applies its own JSX transform). All env vars use NEXT_PUBLIC_ prefix. API client uses fetchAuthSession from aws-amplify/auth for JWT tokens."
+}
