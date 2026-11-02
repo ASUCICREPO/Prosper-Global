@@ -1,0 +1,40 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Auth layer, layout shell, and all App Router pages. Sets up Amplify v6 client-side configuration with Cognito, creates the AuthProvider wrapping @aws-amplify/ui-react Authenticator, builds responsive navbar+sidebar layout, and wires all page routes (dashboard, upload, pipeline, reports, report detail). Depends on FEAT-001 (types, config, API client, globals.css must exist).",
+  "status": "completed",
+  "steps": [
+    "1. Create frontend/lib/amplify-config.ts: 'use client' component that calls Amplify.configure() with Auth config from env vars (userPoolId, userPoolClientId, identityPoolId, region). Set ssr: true. This component renders null — it's a side-effect-only client component imported in the root layout.",
+    "2. Create frontend/contexts/auth-context.tsx: 'use client'; AuthContext with user (object|null), isAuthenticated (boolean), isLoading (boolean), signOut function. Uses useEffect to check getCurrentUser() from aws-amplify/auth on mount. Hub.listen('auth') for auth state changes. Export useAuth() custom hook with context validation.",
+    "3. Create frontend/components/auth/auth-provider.tsx: 'use client'; imports Authenticator from @aws-amplify/ui-react and its CSS. Wraps children with Authenticator component (handles login/signup/password reset). Inside Authenticator, wraps with AuthContext.Provider. Passes Authenticator's user/signOut to context.",
+    "4. Create frontend/components/auth/login-page.tsx: 'use client'; styled login wrapper — ACoRN logo/title above the Authenticator, app description text, branded with Tailwind using primary color. data-testid='login-page'.",
+    "5. Create frontend/components/layout/navbar.tsx: 'use client'; horizontal top bar with ACoRN title/logo, user email from useAuth(), sign-out button (min 44x44px), mobile hamburger menu button that toggles sidebar. Uses react-icons for icons. data-testid='navbar', data-testid='sign-out-btn', data-testid='menu-toggle'. ARIA labels on all buttons.",
+    "6. Create frontend/components/layout/sidebar.tsx: 'use client'; vertical nav with links: Dashboard (/ with home icon), Upload (/upload with upload icon), Pipeline (/pipeline with activity icon), Reports (/reports with document icon). Uses next/link with usePathname() for active highlighting. Props: isOpen (boolean), onClose callback for mobile. Mobile: overlay drawer with close button. Desktop: fixed left sidebar. data-testid='sidebar', data-testid='nav-{name}'. Min 44x44px touch targets for all links.",
+    "7. Create frontend/components/layout/main-layout.tsx: 'use client'; combines Navbar + Sidebar + main content area. State for mobile sidebar toggle. Responsive: mobile has toggle drawer, desktop has fixed 256px sidebar with content margin. Main content area has proper padding and max-width.",
+    "8. Update frontend/app/layout.tsx: import globals.css, import Geist + Geist_Mono fonts from next/font/google, import ConfigureAmplifyClientSide component, import AuthProvider, import MainLayout. Structure: html > body > ConfigureAmplifyClientSide > AuthProvider > MainLayout > {children}. Set metadata: title 'ACoRN Dashboard', description 'Automated Community-based Rapid Needs assessment pipeline'.",
+    "9. Update frontend/app/page.tsx: 'use client'; Dashboard page. Shows summary stat cards (Total Assessments, In Progress, Completed, Failed) using useAuth context. Recent uploads section (placeholder list, fetches from getReports or shows empty state). Quick-upload button linking to /upload. data-testid='dashboard', data-testid='stat-total', data-testid='stat-in-progress', data-testid='stat-completed', data-testid='stat-failed', data-testid='quick-upload-btn'.",
+    "10. Create frontend/app/upload/page.tsx: 'use client'; wraps UploadForm component (import from components/upload/upload-form — will be created in FEAT-003). For now, render a placeholder div with 'Upload page - form component pending' text so build passes. data-testid='upload-page'.",
+    "11. Create frontend/app/pipeline/page.tsx: 'use client'; wraps PipelineTracker component (import from components/pipeline — will be created in FEAT-003). For now, render a placeholder. data-testid='pipeline-page'.",
+    "12. Create frontend/app/reports/page.tsx: 'use client'; wraps ReportList component. Placeholder for now. data-testid='reports-page'.",
+    "13. Create frontend/app/reports/[reportId]/page.tsx: 'use client'; wraps ReportViewer component. Gets reportId from params. Placeholder for now. data-testid='report-detail-page'.",
+    "14. Verify: run 'npx tsc --noEmit' in frontend/ — must pass. Then run 'npm run build' — must pass (pages are all valid, even with placeholder feature content)."
+  ],
+  "acceptance_criteria": [
+    "frontend/lib/amplify-config.ts calls Amplify.configure with Cognito config and ssr:true",
+    "frontend/contexts/auth-context.tsx exports useAuth hook returning user, isAuthenticated, isLoading, signOut",
+    "frontend/components/auth/auth-provider.tsx wraps children with Authenticator and AuthContext.Provider",
+    "frontend/components/layout/navbar.tsx renders app title, user info, sign-out with data-testid attrs",
+    "frontend/components/layout/sidebar.tsx renders 4 nav links with active state, mobile drawer support",
+    "frontend/components/layout/main-layout.tsx combines navbar+sidebar+content with responsive behavior",
+    "frontend/app/layout.tsx wraps app in ConfigureAmplifyClientSide > AuthProvider > MainLayout",
+    "All 6 page routes exist: /, /upload, /pipeline, /reports, /reports/[reportId]",
+    "Dashboard page shows 4 stat cards and quick-upload button",
+    "npm run build passes with exit code 0"
+  ],
+  "verification": [
+    "Run 'npx tsc --noEmit' in frontend/ and confirm exit code 0",
+    "Run 'npm run build' in frontend/ and confirm exit code 0"
+  ],
+  "blocked_reason": null,
+  "findings": "config.ts was patched: production throw now gated on typeof window !== 'undefined' so Next.js static generation doesn't fail during build. AuthProvider wraps Authenticator > AuthContextProvider — downstream components use useAuth() for user/signOut. Sidebar nav items defined in NAV_ITEMS const array in sidebar.tsx — add new routes there. All placeholder pages use 'use client' and data-testid attrs. Amplify.configure() runs at module scope in amplify-config.ts (side-effect client component imported in root layout). @aws-amplify/ui-react/styles.css imported in auth-provider.tsx."
+}
