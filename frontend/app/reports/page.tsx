@@ -3,21 +3,22 @@
 /**
  * Reports page (/reports)
  *
- * Will wrap the ReportList component from FEAT-003.
- * Placeholder content for now so the build passes.
+ * Wraps the ReportList component showing all generated reports.
  */
+
+import { FiFileText } from 'react-icons/fi';
+import ReportList from '@/components/reports/report-list';
 
 export default function ReportsPage() {
   return (
     <div data-testid="reports-page">
-      <h1 className="mb-4 text-2xl font-bold text-neutral-900 dark:text-neutral-100">
-        Reports
-      </h1>
-      <div className="rounded-lg border border-neutral-200 bg-white p-8 text-center dark:border-neutral-700 dark:bg-neutral-800">
-        <p className="text-neutral-500 dark:text-neutral-400">
-          Report list component pending
-        </p>
+      <div className="mb-6 flex items-center gap-3">
+        <FiFileText className="h-6 w-6 text-primary" aria-hidden="true" />
+        <h1 className="text-2xl font-bold text-neutral-900 dark:text-neutral-100">
+          Reports
+        </h1>
       </div>
+      <ReportList />
     </div>
   );
 }

@@ -1,0 +1,41 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Feature components (upload form, pipeline tracker, reports viewer) with their custom hooks, then replace placeholder content in pages, and final build verification. Depends on FEAT-001 (types, API client) and FEAT-002 (auth context, layout, page files).",
+  "status": "completed",
+  "steps": [
+    "1. Create frontend/hooks/use-upload.ts: 'use client' compatible hook. State: status ('idle'|'uploading'|'success'|'error'), error (string|null), uploadedAssessmentId (string|null). upload(file, metadata) function calls api.uploadAudio, handles success/error. reset() clears state. Return { status, error, uploadedAssessmentId, upload, reset }.",
+    "2. Create frontend/components/upload/upload-form.tsx: 'use client'; form with: file input (accept='audio/*', drag-and-drop zone), language dropdown (5 supported languages with labels: French, Spanish, Swahili, Arabic, Burmese), text inputs for interviewer name, location, date (date input), notes (textarea). Submit button with loading spinner during upload. Success message with assessment ID and link to pipeline tracker. Error message display. Form validation (file required, language required, interviewer required, location required). Uses useUpload hook. data-testid on every interactive element: 'upload-file-input', 'upload-language-select', 'upload-interviewer-input', 'upload-location-input', 'upload-date-input', 'upload-notes-input', 'upload-submit-btn'. All touch targets min 44x44px. ARIA labels on all inputs.",
+    "3. Create frontend/hooks/use-pipeline-status.ts: 'use client' compatible hook. Takes assessmentId or array of assessmentIds. Polls api.getStatus every 10s for assessments with status !== 'complete' and !== 'failed'. Uses setInterval with cleanup on unmount. Returns { assessments: Assessment[], isLoading, error, refresh }.",
+    "4. Create frontend/components/pipeline/stage-badge.tsx: 'use client'; renders one pipeline stage indicator. Props: stage (PipelineStage). Visual states: pending = gray bg + clock icon, in-progress = blue bg + spinning loader, complete = green bg + check icon, failed = red bg + X icon. Shows stage name. data-testid='stage-badge-{stageName}'. Uses react-icons.",
+    "5. Create frontend/components/pipeline/pipeline-tracker.tsx: 'use client'; uses usePipelineStatus hook. Renders assessment cards with 7 stage badges in a horizontal pipeline visualization (Upload → Transcribe → Translate → Redact → Extract → Aggregate → Report) connected by arrows/lines. Each card is expandable (click to see stage timestamps, duration). Auto-refresh indicator. Empty state when no assessments. data-testid='pipeline-tracker', data-testid='assessment-card-{id}'. Responsive: horizontal scroll on mobile for stages.",
+    "6. Create frontend/hooks/use-reports.ts: 'use client' compatible hook. Fetches report list via api.getReports(). Also has getReportDetail(reportId) using api.getReport(). Returns { reports: Report[], isLoading, error, refresh } for list, and separate state for detail view.",
+    "7. Create frontend/components/reports/report-list.tsx: 'use client'; uses useReports hook. Renders table on desktop, card list on mobile. Columns: location, date (formatted), language, summary (truncated). Click row/card navigates to /reports/{reportId} via next/navigation useRouter. Empty state message. data-testid='report-list', data-testid='report-row-{id}'. Loading skeleton.",
+    "8. Create frontend/components/reports/report-viewer.tsx: 'use client'; takes reportId prop. Uses useReports hook to fetch single report. Renders report HTML in sandboxed iframe (sandbox='allow-same-origin'). Download PDF button (placeholder — shows alert 'PDF export coming soon'). Back button navigating to /reports. Report metadata header (location, date, language). data-testid='report-viewer', data-testid='report-iframe', data-testid='download-pdf-btn', data-testid='back-btn'. Loading state.",
+    "9. Update frontend/app/upload/page.tsx: replace placeholder with actual UploadForm component import and render.",
+    "10. Update frontend/app/pipeline/page.tsx: replace placeholder with PipelineTracker component. Add page title 'Pipeline Status'.",
+    "11. Update frontend/app/reports/page.tsx: replace placeholder with ReportList component. Add page title 'Reports'.",
+    "12. Update frontend/app/reports/[reportId]/page.tsx: replace placeholder with ReportViewer component, passing reportId from params.",
+    "13. Update frontend/app/page.tsx (dashboard): replace placeholder recent-uploads section with real data — use usePipelineStatus to show recent assessment statuses, link stat cards to pipeline page.",
+    "14. Final build verification: run 'npm run build' in frontend/. Fix any TypeScript or build errors. Re-run until clean exit."
+  ],
+  "acceptance_criteria": [
+    "frontend/hooks/use-upload.ts exports useUpload hook with upload, reset, status, error",
+    "frontend/components/upload/upload-form.tsx renders complete form with all fields, validation, and data-testid attrs",
+    "frontend/hooks/use-pipeline-status.ts exports usePipelineStatus with 10s polling",
+    "frontend/components/pipeline/stage-badge.tsx renders 4 visual states (pending/in-progress/complete/failed)",
+    "frontend/components/pipeline/pipeline-tracker.tsx shows assessments with 7-stage pipeline visualization",
+    "frontend/hooks/use-reports.ts exports useReports hook",
+    "frontend/components/reports/report-list.tsx renders table/card list of reports",
+    "frontend/components/reports/report-viewer.tsx renders report HTML in sandboxed iframe",
+    "All page files updated from placeholders to real component imports",
+    "Dashboard page shows real data from API hooks",
+    "npm run build passes with exit code 0"
+  ],
+  "verification": [
+    "Run 'npx tsc --noEmit' in frontend/ and confirm exit code 0",
+    "Run 'npm run build' in frontend/ and confirm exit code 0"
+  ],
+  "blocked_reason": null,
+  "findings": "All 3 hooks (useUpload, usePipelineStatus, useReports) created under hooks/. Upload form has drag-and-drop zone with validation, 5-language dropdown, all metadata fields. Pipeline tracker renders 7-stage horizontal visualization with expandable cards and 10s polling. Report list shows table on desktop, cards on mobile. Report viewer uses sandboxed iframe (allow-same-origin). Dashboard wired to getReports API for stats. All pages updated from placeholders to real components. Pipeline page reads tracked IDs from sessionStorage. All interactive elements have data-testid attributes and min 44x44px touch targets. react-icons used throughout. npm run build passes clean."
+}
