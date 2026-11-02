@@ -1,65 +1,113 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+/**
+ * Dashboard page (/)
+ *
+ * Shows summary stat cards, recent uploads section, and a quick-upload button.
+ * Data is placeholder for now — FEAT-003 will wire real API calls.
+ */
+
+import Link from 'next/link';
+import { FiUpload } from 'react-icons/fi';
+
+interface StatCardProps {
+  testId: string;
+  label: string;
+  value: number;
+  color: string;
+}
+
+function StatCard({ testId, label, value, color }: StatCardProps) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
+    <div
+      data-testid={testId}
+      className="rounded-lg border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-700 dark:bg-neutral-800"
+    >
+      <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">
+        {label}
+      </p>
+      <p className={`mt-2 text-3xl font-bold ${color}`}>{value}</p>
+    </div>
+  );
+}
+
+export default function DashboardPage() {
+  // Placeholder data — will be replaced with real API calls in FEAT-003
+  const stats = {
+    total: 0,
+    inProgress: 0,
+    completed: 0,
+    failed: 0,
+  };
+
+  return (
+    <div data-testid="dashboard">
+      {/* Page header */}
+      <div className="mb-8 flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-neutral-900 dark:text-neutral-100">
+            Dashboard
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
+            Overview of your ACoRN assessments
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+        <Link
+          href="/upload"
+          data-testid="quick-upload-btn"
+          className="flex h-11 min-h-[44px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary-dark"
+        >
+          <FiUpload className="h-4 w-4" />
+          Quick Upload
+        </Link>
+      </div>
+
+      {/* Stat cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          testId="stat-total"
+          label="Total Assessments"
+          value={stats.total}
+          color="text-neutral-900 dark:text-neutral-100"
+        />
+        <StatCard
+          testId="stat-in-progress"
+          label="In Progress"
+          value={stats.inProgress}
+          color="text-primary"
+        />
+        <StatCard
+          testId="stat-completed"
+          label="Completed"
+          value={stats.completed}
+          color="text-success"
+        />
+        <StatCard
+          testId="stat-failed"
+          label="Failed"
+          value={stats.failed}
+          color="text-error"
+        />
+      </div>
+
+      {/* Recent uploads section */}
+      <section className="mt-8">
+        <h2 className="mb-4 text-lg font-semibold text-neutral-900 dark:text-neutral-100">
+          Recent Uploads
+        </h2>
+        <div className="rounded-lg border border-neutral-200 bg-white p-8 text-center dark:border-neutral-700 dark:bg-neutral-800">
+          <p className="text-neutral-500 dark:text-neutral-400">
+            No assessments yet.{' '}
+            <Link
+              href="/upload"
+              className="font-medium text-primary hover:underline"
+            >
+              Upload your first audio file
+            </Link>{' '}
+            to get started.
+          </p>
         </div>
-      </main>
+      </section>
     </div>
   );
 }
