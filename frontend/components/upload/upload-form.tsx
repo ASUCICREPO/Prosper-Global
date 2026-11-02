@@ -207,6 +207,7 @@ export default function UploadForm() {
                   clearFile();
                 }}
                 className="ml-2 flex h-6 w-6 items-center justify-center rounded-full hover:bg-neutral-200 dark:hover:bg-neutral-600"
+                data-testid="upload-clear-file-btn"
                 aria-label="Remove selected file"
               >
                 <FiX className="h-4 w-4" />
