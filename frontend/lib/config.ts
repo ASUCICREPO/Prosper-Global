@@ -10,7 +10,8 @@ function getEnvVar(name: string, required: boolean): string {
   const value = process.env[name] ?? '';
 
   if (!value) {
-    if (process.env.NODE_ENV === 'production' && required) {
+    // Only throw in the browser at runtime — never during Next.js static generation
+    if (process.env.NODE_ENV === 'production' && required && typeof window !== 'undefined') {
       throw new Error(`Missing required environment variable: ${name}`);
     }
     if (typeof window !== 'undefined') {
