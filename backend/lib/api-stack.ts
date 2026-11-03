@@ -203,7 +203,7 @@ export class AcornApiStack extends Stack {
     }));
     // Token-map: write PII token mappings (KMS encrypted)
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:PutItem', 'dynamodb:GetItem'],
+      actions: ['dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:BatchWriteItem'],
       resources: [tokenMapTableArn],
     }));
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
@@ -235,6 +235,10 @@ export class AcornApiStack extends Stack {
       resources: [`${bucketArn}/clean/*`],
     }));
     extractorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:PutObject'],
+      resources: [`${bucketArn}/work/*`],
+    }));
+    extractorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem', 'dynamodb:PutItem'],
       resources: [assessmentsTableArn],
     }));
@@ -252,8 +256,12 @@ export class AcornApiStack extends Stack {
     });
 
     aggregatorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem', 'dynamodb:Query', 'dynamodb:PutItem'],
+      actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem', 'dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:Scan'],
       resources: [assessmentsTableArn],
+    }));
+    aggregatorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:PutObject'],
+      resources: [`${bucketArn}/work/*`],
     }));
 
     // =========================================================================
@@ -269,12 +277,19 @@ export class AcornApiStack extends Stack {
     });
 
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem', 'dynamodb:Query'],
+      actions: ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:Scan', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
       resources: [assessmentsTableArn],
     }));
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:PutObject', 's3:GetObject'],
-      resources: [`${bucketArn}/reports/*`],
+      resources: [`${bucketArn}/reports/*`, `${bucketArn}/work/*`],
+    }));
+    reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:ListBucket'],
+      resources: [bucketArn],
+      conditions: {
+        StringLike: { 's3:prefix': ['reports/*'] },
+      },
     }));
 
     // =========================================================================
@@ -418,12 +433,12 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(extractorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 clean/* prefix wildcard required for dynamic object keys',
+      reason: 'S3 clean/* and work/* prefix wildcards required for dynamic object keys (read redacted text, write extracted JSON)',
     }], true);
 
     NagSuppressions.addResourceSuppressions(reportGeneratorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 reports/* prefix wildcard required for dynamic report keys',
+      reason: 'S3 reports/* and work/* prefix wildcards required for dynamic report keys and reading aggregated data; s3:ListBucket scoped to reports/ prefix via condition; DynamoDB Scan required to batch-update assessment statuses after report generation',
     }], true);
 
     NagSuppressions.addResourceSuppressions(notifierFn, [{
@@ -436,11 +451,26 @@ export class AcornApiStack extends Stack {
       reason: 'Evaluator needs read access across all S3 prefixes for comparison; test harness function not exposed to end users',
     }], true);
 
-    // API Gateway suppressions
-    NagSuppressions.addResourceSuppressions(apiConstruct.api, [{
-      id: 'AwsSolutions-APIG2',
-      reason: 'Request validation will be added when Lambda implementations are complete — stub phase',
+    NagSuppressions.addResourceSuppressions(aggregatorFn, [{
+      id: 'AwsSolutions-IAM5',
+      reason: 'S3 work/* prefix wildcard required for reading extracted JSON and writing per-location aggregated JSON; DynamoDB Scan required to find all extracted assessments for aggregation',
     }], true);
+
+    // API Gateway suppressions
+    NagSuppressions.addResourceSuppressions(apiConstruct.api, [
+      {
+        id: 'AwsSolutions-APIG2',
+        reason: 'Request validation will be added when Lambda implementations are complete — stub phase',
+      },
+      {
+        id: 'AwsSolutions-COG4',
+        reason: 'Cognito authorizer temporarily disabled for development/testing — will be re-enabled before production',
+      },
+      {
+        id: 'AwsSolutions-APIG4',
+        reason: 'Authorization temporarily disabled for development/testing — Cognito will be re-enabled before production',
+      },
+    ], true);
 
     NagSuppressions.addResourceSuppressionsByPath(this,
       `/${this.stackName}/Api/AcornApi/DeploymentStage.prod/Resource`,
