@@ -1,5 +1,6 @@
 import { Duration, RemovalPolicy } from 'aws-cdk-lib';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
@@ -62,6 +63,27 @@ export class StorageConstruct extends Construct {
       serverAccessLogsBucket: this.accessLogsBucket,
       serverAccessLogsPrefix: 'data-bucket-logs/',
     });
+
+    // --- S3 Bucket Policy: Allow AWS Transcribe service access ---
+    // Transcribe reads audio from raw/ and writes transcripts to work/.
+    // It accesses S3 directly using its service principal, not the caller's role.
+    this.dataBucket.addToResourcePolicy(new iam.PolicyStatement({
+      sid: 'AllowTranscribeObjectAccess',
+      effect: iam.Effect.ALLOW,
+      principals: [new iam.ServicePrincipal('transcribe.amazonaws.com')],
+      actions: ['s3:GetObject', 's3:PutObject'],
+      resources: [
+        `${this.dataBucket.bucketArn}/raw/*`,
+        `${this.dataBucket.bucketArn}/work/*`,
+      ],
+    }));
+    this.dataBucket.addToResourcePolicy(new iam.PolicyStatement({
+      sid: 'AllowTranscribeBucketAccess',
+      effect: iam.Effect.ALLOW,
+      principals: [new iam.ServicePrincipal('transcribe.amazonaws.com')],
+      actions: ['s3:GetBucketLocation', 's3:ListBucket'],
+      resources: [this.dataBucket.bucketArn],
+    }));
 
     // --- KMS Key for token-map encryption ---
     this.tokenMapKey = new kms.Key(this, 'TokenMapKey', {
