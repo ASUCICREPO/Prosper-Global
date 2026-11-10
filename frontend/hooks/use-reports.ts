@@ -1,81 +1,54 @@
 'use client';
 
 /**
- * useReports hook
- *
- * Fetches the report list and individual report details via the API client.
+ * Report hooks:
+ * - useProgramReports(programId) — every version of a program's reports
+ * - useAllReports(filters)       — reports across programs
+ * - useReportHtml(programId, id) — one report's HTML
  */
 
-import { useState, useEffect, useCallback } from 'react';
-import { getReports, getReport } from '@/lib/api';
-import type { Report, ApiError } from '@/types';
+import { useCallback, useEffect, useState } from 'react';
+import { errorMessage } from '@/lib/api-client';
+import { getReportHtml, listAllReports, listProgramReports } from '@/lib/services/reports';
+import type { ProgramReport } from '@/types';
 
-interface UseReportsReturn {
-  reports: Report[];
-  isLoading: boolean;
-  error: string | null;
-  refresh: () => void;
-  /** Fetch a single report by ID */
-  reportDetail: Report | null;
-  detailLoading: boolean;
-  detailError: string | null;
-  getReportDetail: (reportId: string) => void;
-}
-
-export function useReports(): UseReportsReturn {
-  const [reports, setReports] = useState<Report[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+function useLoader<T>(key: string, load: () => Promise<T>, initial: T) {
+  const [data, setData] = useState<T>(initial);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [reportDetail, setReportDetail] = useState<Report | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-
-  const fetchReports = useCallback(async () => {
+  const refresh = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-
     try {
-      const data = await getReports();
-      setReports(data);
-    } catch (err: unknown) {
-      const apiError = err as ApiError;
-      setError(apiError.message ?? 'Failed to fetch reports.');
+      setData(await load());
+    } catch (err) {
+      setError(errorMessage(err, 'Could not load reports.'));
     } finally {
       setIsLoading(false);
     }
-  }, []);
-
-  const getReportDetail = useCallback((reportId: string) => {
-    setDetailLoading(true);
-    setDetailError(null);
-    setReportDetail(null);
-
-    getReport(reportId)
-      .then((data) => {
-        setReportDetail(data);
-      })
-      .catch((err: unknown) => {
-        const apiError = err as ApiError;
-        setDetailError(apiError.message ?? 'Failed to fetch report.');
-      })
-      .finally(() => {
-        setDetailLoading(false);
-      });
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
 
   useEffect(() => {
-    fetchReports();
-  }, [fetchReports]);
+    refresh();
+  }, [refresh]);
 
-  return {
-    reports,
-    isLoading,
-    error,
-    refresh: fetchReports,
-    reportDetail,
-    detailLoading,
-    detailError,
-    getReportDetail,
-  };
+  return { data, isLoading, error, refresh };
+}
+
+export function useProgramReports(programId: string) {
+  const { data, ...rest } = useLoader(`program:${programId}`, () => listProgramReports(programId), [] as ProgramReport[]);
+  return { reports: data, ...rest };
+}
+
+export function useAllReports(filters: { programId?: string }) {
+  const key = `all:${filters.programId ?? ''}`;
+  const { data, ...rest } = useLoader(key, () => listAllReports(filters), [] as ProgramReport[]);
+  return { reports: data, ...rest };
+}
+
+export function useReportHtml(programId: string, reportId: string) {
+  const { data, ...rest } = useLoader(`html:${programId}:${reportId}`, () => getReportHtml(programId, reportId), '');
+  return { html: data, ...rest };
 }

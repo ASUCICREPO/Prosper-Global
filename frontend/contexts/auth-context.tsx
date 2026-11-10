@@ -1,106 +1,73 @@
 'use client';
 
 /**
- * AuthContext
+ * AuthContext — the signed-in Cognito user (name, email) and signOut.
  *
- * Provides user, isAuthenticated, isLoading, and signOut to the component tree.
- * Listens for Amplify Hub auth events so state stays in sync with sign-in/out.
+ * Must be rendered inside the Amplify <Authenticator> (see AuthProvider), which only
+ * renders its children once the user has signed in.
  */
 
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  useCallback,
-  useMemo,
-  type ReactNode,
-} from 'react';
-import { getCurrentUser, signOut as amplifySignOut } from 'aws-amplify/auth';
-import { Hub } from 'aws-amplify/utils';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useAuthenticator } from '@aws-amplify/ui-react';
+import { fetchUserAttributes } from 'aws-amplify/auth';
 
-/** Minimal user shape exposed by the context */
 export interface AuthUser {
   userId: string;
   username: string;
   email?: string;
+  /** Display name: the Cognito `name` attribute, falling back to the email */
+  displayName: string;
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  signOut: () => Promise<void>;
+  signOut: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthContextProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { user: cognitoUser, authStatus, signOut } = useAuthenticator((ctx) => [ctx.user, ctx.authStatus]);
+  const [attributes, setAttributes] = useState<{ email?: string; name?: string } | null>(null);
 
-  /** Fetch the currently signed-in user (if any). */
-  const checkUser = useCallback(async () => {
-    try {
-      const currentUser = await getCurrentUser();
-      setUser({
-        userId: currentUser.userId,
-        username: currentUser.username,
-        email: currentUser.signInDetails?.loginId,
-      });
-    } catch {
-      // No authenticated user
-      setUser(null);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  /** Sign the user out and clear local state. */
-  const signOut = useCallback(async () => {
-    await amplifySignOut();
-    setUser(null);
-  }, []);
-
-  // Check user on mount and listen for Hub auth events
   useEffect(() => {
-    checkUser();
+    if (authStatus !== 'authenticated') {
+      setAttributes(null);
+      return;
+    }
+    let cancelled = false;
+    fetchUserAttributes()
+      .then((attrs) => !cancelled && setAttributes({ email: attrs.email, name: attrs.name }))
+      .catch(() => !cancelled && setAttributes({}));
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, cognitoUser?.userId]);
 
-    const unsubscribe = Hub.listen('auth', ({ payload }) => {
-      switch (payload.event) {
-        case 'signedIn':
-          checkUser();
-          break;
-        case 'signedOut':
-          setUser(null);
-          setIsLoading(false);
-          break;
-      }
-    });
-
-    return unsubscribe;
-  }, [checkUser]);
-
-  const value = useMemo<AuthContextValue>(
-    () => ({
+  const value = useMemo<AuthContextValue>(() => {
+    const user: AuthUser | null = cognitoUser
+      ? {
+          userId: cognitoUser.userId,
+          username: cognitoUser.username,
+          email: attributes?.email ?? cognitoUser.signInDetails?.loginId,
+          displayName: attributes?.name || attributes?.email || cognitoUser.signInDetails?.loginId || cognitoUser.username,
+        }
+      : null;
+    return {
       user,
-      isAuthenticated: user !== null,
-      isLoading,
+      isAuthenticated: authStatus === 'authenticated',
+      isLoading: authStatus === 'configuring',
       signOut,
-    }),
-    [user, isLoading, signOut],
-  );
+    };
+  }, [cognitoUser, attributes, authStatus, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-/**
- * Hook to access the auth context. Must be used inside AuthContextProvider.
- */
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (ctx === undefined) {
-    throw new Error('useAuth must be used within an AuthContextProvider');
-  }
+  if (ctx === undefined) throw new Error('useAuth must be used within an AuthContextProvider');
   return ctx;
 }

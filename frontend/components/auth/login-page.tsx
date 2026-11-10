@@ -1,28 +1,23 @@
 'use client';
 
 /**
- * LoginPage
- *
- * Branded wrapper shown around the Authenticator.
- * Displays the ACoRN logo/title and a short description above the auth form.
+ * LoginHeader — ACoRN branding shown above the Amplify sign-in / sign-up form.
  */
 
-export default function LoginPage() {
+import { Sprout } from 'lucide-react';
+
+export default function LoginHeader() {
   return (
-    <div
-      data-testid="login-page"
-      className="flex min-h-screen flex-col items-center justify-center bg-neutral-50 px-4 dark:bg-neutral-900"
-    >
-      {/* Brand header */}
-      <div className="mb-8 text-center">
-        <h1 className="text-4xl font-bold text-primary">ACoRN</h1>
-        <p className="mt-2 text-lg text-neutral-600 dark:text-neutral-400">
-          Automated Community-based Rapid Needs
-        </p>
-        <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-500">
-          Sign in to access the assessment pipeline dashboard.
-        </p>
-      </div>
+    <div data-testid="login-page" className="pt-12 pb-6 text-center">
+      <span className="mx-auto mb-3 flex size-12 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+        <Sprout className="size-6" aria-hidden="true" />
+      </span>
+      <h1 className="text-3xl font-bold tracking-tight">ACoRN</h1>
+      <p className="mt-1 text-sm text-muted-foreground">Automated Community-based Rapid Needs</p>
+      <p className="mt-1 text-xs text-muted-foreground">Sign in to upload recordings and view program reports.</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Accounts are created by an administrator — use the temporary password from your invitation email.
+      </p>
     </div>
   );
 }

@@ -1,22 +1,20 @@
 'use client';
 
 /**
- * Sidebar
- *
- * Vertical nav with links to Dashboard, Upload, Pipeline, Reports.
- * Desktop: fixed left column (256 px).
- * Mobile: overlay drawer toggled via props.
+ * Sidebar — main navigation.
+ * Desktop: fixed left column. Mobile: overlay drawer.
  */
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { FiHome, FiUpload, FiActivity, FiFileText, FiX } from 'react-icons/fi';
+import { UploadCloud, FolderOpen, FileText, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
-  { name: 'dashboard', label: 'Dashboard', href: '/', icon: FiHome },
-  { name: 'upload', label: 'Upload', href: '/upload', icon: FiUpload },
-  { name: 'pipeline', label: 'Pipeline', href: '/pipeline', icon: FiActivity },
-  { name: 'reports', label: 'Reports', href: '/reports', icon: FiFileText },
+  { name: 'programs', label: 'Programs', href: '/programs', icon: FolderOpen, match: ['/programs', '/recordings'] },
+  { name: 'upload', label: 'Upload recordings', href: '/upload', icon: UploadCloud, match: ['/upload'] },
+  { name: 'reports', label: 'Reports', href: '/reports', icon: FileText, match: ['/reports'] },
 ] as const;
 
 interface SidebarProps {
@@ -27,25 +25,25 @@ interface SidebarProps {
 export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
 
-  const navContent = (
-    <nav aria-label="Main navigation" className="flex flex-col gap-1 p-4">
-      {NAV_ITEMS.map(({ name, label, href, icon: Icon }) => {
-        const isActive =
-          href === '/' ? pathname === '/' : pathname.startsWith(href);
-
+  const nav = (
+    <nav aria-label="Main navigation" className="flex flex-col gap-1 p-3">
+      {NAV_ITEMS.map(({ name, label, href, icon: Icon, match }) => {
+        const isActive = match.some((prefix) => pathname.startsWith(prefix));
         return (
           <Link
             key={name}
             href={href}
             data-testid={`nav-${name}`}
             onClick={onClose}
-            className={`flex h-11 min-h-[44px] items-center gap-3 rounded-md px-3 text-sm font-medium transition-colors ${
+            aria-current={isActive ? 'page' : undefined}
+            className={cn(
+              'flex h-10 items-center gap-3 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
               isActive
-                ? 'bg-primary/10 text-primary'
-                : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700'
-            }`}
+                ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                : 'text-sidebar-foreground hover:bg-muted',
+            )}
           >
-            <Icon className="h-5 w-5 shrink-0" />
+            <Icon className="size-4.5 shrink-0" aria-hidden="true" />
             {label}
           </Link>
         );
@@ -55,44 +53,26 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
   return (
     <>
-      {/* Desktop sidebar — always visible at lg+ */}
-      <aside
-        data-testid="sidebar"
-        className="fixed top-16 left-0 z-20 hidden h-[calc(100vh-4rem)] w-64 border-r border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800 lg:block"
-      >
-        {navContent}
+      <aside data-testid="sidebar" className="fixed top-16 left-0 z-20 hidden h-[calc(100vh-4rem)] w-64 border-r bg-sidebar lg:block">
+        {nav}
       </aside>
 
-      {/* Mobile overlay backdrop */}
-      {isOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
-          onClick={onClose}
-          aria-hidden="true"
-        />
-      )}
+      {isOpen && <div className="fixed inset-0 z-40 bg-black/40 lg:hidden" onClick={onClose} aria-hidden="true" />}
 
-      {/* Mobile drawer */}
       <aside
-        className={`fixed top-0 left-0 z-50 h-full w-64 transform bg-white transition-transform dark:bg-neutral-800 lg:hidden ${
-          isOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
         aria-label="Mobile navigation"
+        className={cn(
+          'fixed top-0 left-0 z-50 h-full w-64 bg-sidebar shadow-xl transition-transform lg:hidden',
+          isOpen ? 'translate-x-0' : '-translate-x-full',
+        )}
       >
-        {/* Drawer header with close button */}
-        <div className="flex h-16 items-center justify-between border-b border-neutral-200 px-4 dark:border-neutral-700">
-          <span className="text-xl font-bold text-primary">ACoRN</span>
-          <button
-            type="button"
-            aria-label="Close navigation menu"
-            data-testid="sidebar-close-btn"
-            onClick={onClose}
-            className="flex h-11 w-11 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700"
-          >
-            <FiX className="h-6 w-6" />
-          </button>
+        <div className="flex h-16 items-center justify-between border-b px-4">
+          <span className="text-lg font-bold text-primary">ACoRN</span>
+          <Button variant="ghost" size="icon" aria-label="Close navigation menu" data-testid="sidebar-close-btn" onClick={onClose}>
+            <X className="size-5" />
+          </Button>
         </div>
-        {navContent}
+        {nav}
       </aside>
     </>
   );

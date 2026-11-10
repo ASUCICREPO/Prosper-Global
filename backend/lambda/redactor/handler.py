@@ -1,32 +1,40 @@
-"""Redactor Lambda — Union of 4 PII detection methods with span merging and token mapping."""
+﻿"""Redactor Lambda — union of 4 PII detection methods with span merging and token mapping.
 
-import json
-import logging
+Methods: regex, Comprehend PII, Comprehend entities, Claude (indirect identifiers).
+Overlapping spans are merged; each is replaced by a [PII-TYPE-N] token whose
+original text is stored (KMS-encrypted) in the token-map table.
+"""
+
 import os
 import re
 
 import boto3
 
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+from common import (
+    DEFAULT_CLAUDE_MODEL_ID,
+    converse_text,
+    log_error,
+    log_info,
+    log_warning,
+    parse_model_json,
+    read_s3_text,
+    require_assessment_id,
+    set_assessment_status,
+    write_s3_text,
+)
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 TOKEN_MAP_TABLE = os.environ.get('TOKEN_MAP_TABLE', '')
-KMS_KEY_ARN = os.environ.get('KMS_KEY_ARN', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0')
-ALLOWED_ORIGINS = os.environ.get('ALLOWED_ORIGINS', 'http://localhost:3000')
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+
+# Spans below this confidence send the transcript to human review
+REVIEW_CONFIDENCE_THRESHOLD = 0.7
 
 s3_client = boto3.client('s3')
 comprehend_client = boto3.client('comprehend')
 bedrock_client = boto3.client('bedrock-runtime')
 dynamodb = boto3.resource('dynamodb')
-
-CORS_HEADERS = {
-    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.split(',')[0] if ALLOWED_ORIGINS else '*',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
-    'Access-Control-Allow-Methods': 'OPTIONS,POST,GET',
-}
 
 # Map Comprehend PII entity types to our standard types
 COMPREHEND_PII_TYPE_MAP = {
@@ -59,40 +67,13 @@ COMPREHEND_PII_TYPE_MAP = {
 }
 
 
-def _extract_assessment_id(event):
-    """Extract assessmentId from Step Functions or API Gateway event formats."""
-    # Direct dict (Step Functions chaining)
-    assessment_id = event.get('assessmentId')
-    if assessment_id:
-        return assessment_id
-
-    # API Gateway response format — body as string
-    body = event.get('body', '{}')
-    if isinstance(body, str):
-        try:
-            parsed = json.loads(body)
-            assessment_id = parsed.get('assessmentId')
-            if assessment_id:
-                return assessment_id
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    # API Gateway response format — body as dict
-    if isinstance(body, dict):
-        assessment_id = body.get('assessmentId')
-        if assessment_id:
-            return assessment_id
-
-    return None
-
-
 def _chunk_text_with_offsets(text, max_bytes=5000):
     """Split text into chunks within max_bytes UTF-8, returning (chunk, char_offset) tuples."""
     chunks = []
     start = 0
 
     while start < len(text):
-        # Estimate end position (most chars are 1–3 bytes in UTF-8)
+        # Estimate end position (most chars are 1-3 bytes in UTF-8)
         end = start + max_bytes
         if end >= len(text):
             chunks.append((text[start:], start))
@@ -193,10 +174,7 @@ def _detect_comprehend_pii(text):
                     'detectedBy': ['comprehend_pii'],
                 })
         except Exception as e:
-            logger.warning(json.dumps({
-                'message': 'Comprehend PII detection failed for chunk',
-                'error': str(e),
-            }))
+            log_warning('Comprehend PII detection failed for chunk', error=str(e))
 
     return spans
 
@@ -226,10 +204,7 @@ def _detect_comprehend_entities(text):
                         'detectedBy': ['comprehend_entities'],
                     })
         except Exception as e:
-            logger.warning(json.dumps({
-                'message': 'Comprehend entity detection failed for chunk',
-                'error': str(e),
-            }))
+            log_warning('Comprehend entity detection failed for chunk', error=str(e))
 
     return spans
 
@@ -246,49 +221,21 @@ def _detect_claude_pii(text):
     )
 
     try:
-        response = bedrock_client.converse(
-            modelId=CLAUDE_MODEL_ID,
-            messages=[{
-                'role': 'user',
-                'content': [{'text': prompt}],
-            }],
-            inferenceConfig={
-                'maxTokens': 4096,
-                'temperature': 0,
-            },
-        )
-
-        response_text = response['output']['message']['content'][0]['text']
-
-        # Strip markdown code fences if present
-        cleaned = response_text.strip()
-        if cleaned.startswith('```'):
-            first_newline = cleaned.find('\n')
-            if first_newline != -1:
-                cleaned = cleaned[first_newline + 1:]
-            if cleaned.endswith('```'):
-                cleaned = cleaned[:-3]
-            cleaned = cleaned.strip()
-
-        entities = json.loads(cleaned)
-
-        spans = []
-        for entity in entities:
-            spans.append({
+        entities = parse_model_json(converse_text(bedrock_client, CLAUDE_MODEL_ID, prompt))
+        return [
+            {
                 'start': entity.get('start', 0),
                 'end': entity.get('end', 0),
                 'type': entity.get('type', 'INDIRECT_PII'),
                 'text': entity.get('text', ''),
                 'confidence': 0.85,
                 'detectedBy': ['claude'],
-            })
-
-        return spans
+            }
+            for entity in entities
+        ]
     except Exception as e:
-        logger.warning(json.dumps({
-            'message': 'Claude PII detection failed',
-            'error': str(e),
-        }))
+        # Best-effort: the other three detectors still run
+        log_warning('Claude PII detection failed', error=str(e))
         return []
 
 
@@ -362,106 +309,46 @@ def _redact_text(text, merged_spans, assessment_id):
 
 
 def lambda_handler(event, context):
-    """Redact PII from translated transcript using union of 4 detection methods."""
-    logger.info(json.dumps({'message': 'Redactor invoked', 'event_keys': list(event.keys())}))
-
+    """Redact PII from the translated transcript and store the clean text."""
     try:
-        assessment_id = _extract_assessment_id(event)
-        translated_s3_key = event.get('translatedS3Key', '')
+        assessment_id = require_assessment_id(event)
+        translated_key = event.get('translatedS3Key', '')
+        log_info('Starting PII redaction', assessmentId=assessment_id, translatedS3Key=translated_key)
 
-        if not assessment_id:
-            logger.error(json.dumps({'message': 'Missing assessmentId in event'}))
-            raise ValueError('Missing assessmentId')
+        text = read_s3_text(s3_client, BUCKET_NAME, translated_key)
 
-        logger.info(json.dumps({
-            'message': 'Starting PII redaction',
-            'assessmentId': assessment_id,
-            'translatedS3Key': translated_s3_key,
-        }))
+        detections = {
+            'regex': _detect_regex_pii(text),
+            'comprehendPii': _detect_comprehend_pii(text),
+            'comprehendEntities': _detect_comprehend_entities(text),
+            'claude': _detect_claude_pii(text),
+        }
+        log_info('PII detection complete', assessmentId=assessment_id,
+                 **{f'{name}Count': len(spans) for name, spans in detections.items()})
 
-        # Read translated text from S3
-        obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=translated_s3_key)
-        text = obj['Body'].read().decode('utf-8')
-
-        # Run all 4 PII detection methods
-        regex_spans = _detect_regex_pii(text)
-        comprehend_pii_spans = _detect_comprehend_pii(text)
-        comprehend_entity_spans = _detect_comprehend_entities(text)
-        claude_spans = _detect_claude_pii(text)
-
-        logger.info(json.dumps({
-            'message': 'PII detection complete',
-            'assessmentId': assessment_id,
-            'regexCount': len(regex_spans),
-            'comprehendPiiCount': len(comprehend_pii_spans),
-            'comprehendEntityCount': len(comprehend_entity_spans),
-            'claudeCount': len(claude_spans),
-        }))
-
-        # Union all spans and merge overlapping
-        all_spans = regex_spans + comprehend_pii_spans + comprehend_entity_spans + claude_spans
-        merged_spans = _merge_spans(all_spans)
-
-        # Redact text and get token mappings
+        merged_spans = _merge_spans([span for spans in detections.values() for span in spans])
         redacted_text, token_mappings = _redact_text(text, merged_spans, assessment_id)
 
-        # Store token mappings in DynamoDB token-map table
         if TOKEN_MAP_TABLE and token_mappings:
-            token_table = dynamodb.Table(TOKEN_MAP_TABLE)
-            with token_table.batch_writer() as batch:
+            with dynamodb.Table(TOKEN_MAP_TABLE).batch_writer() as batch:
                 for mapping in token_mappings:
                     batch.put_item(Item=mapping)
+            log_info('Token mappings stored', assessmentId=assessment_id, tokenCount=len(token_mappings))
 
-        logger.info(json.dumps({
-            'message': 'Token mappings stored',
-            'assessmentId': assessment_id,
-            'tokenCount': len(token_mappings),
-        }))
-
-        # Write redacted text to S3 clean/ prefix
         redacted_key = f'clean/{assessment_id}/redacted.txt'
-        s3_client.put_object(
-            Bucket=BUCKET_NAME,
-            Key=redacted_key,
-            Body=redacted_text.encode('utf-8'),
-            ContentType='text/plain',
-        )
+        write_s3_text(s3_client, BUCKET_NAME, redacted_key, redacted_text)
 
-        # Check for low-confidence detections — flag for human review
-        flagged_for_review = False
-        if any(s.get('confidence', 1.0) < 0.7 for s in merged_spans):
-            flagged_for_review = True
+        flagged_for_review = any(s.get('confidence', 1.0) < REVIEW_CONFIDENCE_THRESHOLD for s in merged_spans)
+        if flagged_for_review:
             review_key = f'review-flagged/{assessment_id}/redacted.txt'
-            s3_client.put_object(
-                Bucket=BUCKET_NAME,
-                Key=review_key,
-                Body=redacted_text.encode('utf-8'),
-                ContentType='text/plain',
-            )
-            logger.info(json.dumps({
-                'message': 'Low-confidence PII detected, flagged for review',
-                'assessmentId': assessment_id,
-                'reviewKey': review_key,
-            }))
+            write_s3_text(s3_client, BUCKET_NAME, review_key, redacted_text)
+            log_info('Low-confidence PII detected, flagged for review', assessmentId=assessment_id, reviewKey=review_key)
 
-        # Update assessment status to redacted
         if ASSESSMENTS_TABLE:
-            table = dynamodb.Table(ASSESSMENTS_TABLE)
-            table.update_item(
-                Key={'assessmentId': assessment_id},
-                UpdateExpression='SET #s = :s',
-                ExpressionAttributeNames={'#s': 'status'},
-                ExpressionAttributeValues={':s': 'redacted'},
-            )
+            set_assessment_status(dynamodb.Table(ASSESSMENTS_TABLE), assessment_id, 'redacted')
 
-        logger.info(json.dumps({
-            'message': 'Redaction complete',
-            'assessmentId': assessment_id,
-            'redactedS3Key': redacted_key,
-            'piiCount': len(merged_spans),
-            'flaggedForReview': flagged_for_review,
-        }))
-
+        log_info('Redaction complete', assessmentId=assessment_id, redactedS3Key=redacted_key,
+                 piiCount=len(merged_spans), flaggedForReview=flagged_for_review)
         return {
             'assessmentId': assessment_id,
             'redactedS3Key': redacted_key,
@@ -469,5 +356,5 @@ def lambda_handler(event, context):
             'flaggedForReview': flagged_for_review,
         }
     except Exception as e:
-        logger.error(json.dumps({'message': 'Redaction failed', 'error': str(e)}))
+        log_error('Redaction failed', error=str(e))
         raise

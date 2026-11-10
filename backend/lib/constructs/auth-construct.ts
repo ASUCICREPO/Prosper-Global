@@ -1,4 +1,4 @@
-import { RemovalPolicy } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy } from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
@@ -8,7 +8,7 @@ export interface AuthConstructProps {
 }
 
 /**
- * Auth construct: Cognito User Pool + Client + Identity Pool.
+ * Auth construct: Cognito User Pool (admin-invited users only) + Client + Identity Pool.
  * Authenticated role has S3 upload permission to the raw/ prefix.
  */
 export class AuthConstruct extends Construct {
@@ -21,16 +21,29 @@ export class AuthConstruct extends Construct {
     super(scope, id);
 
     // --- Cognito User Pool ---
+    // Decision: Admin-created accounts only (no self sign-up) | ACoRN handles sensitive
+    //   humanitarian interview data, so only team members an admin invites can sign in and
+    //   upload. Cognito emails each invitee a temporary password, which they must change on
+    //   first sign-in. Add users with backend/scripts/add-user.ps1 (or the Cognito console).
     this.userPool = new cognito.UserPool(this, 'UserPool', {
-      selfSignUpEnabled: true,
+      selfSignUpEnabled: false,
       signInAliases: { email: true },
       autoVerify: { email: true },
+      userInvitation: {
+        emailSubject: 'Your ACoRN account',
+        emailBody:
+          'Hello,<br><br>An ACoRN account has been created for you.<br><br>'
+          + 'Sign in with your email address <b>{username}</b> and this temporary password: <b>{####}</b><br><br>'
+          + 'You will be asked to choose a new password the first time you sign in. '
+          + 'The temporary password expires in 7 days.<br><br>— ACoRN team',
+      },
       passwordPolicy: {
         minLength: 8,
         requireLowercase: true,
         requireUppercase: true,
         requireDigits: true,
         requireSymbols: true,
+        tempPasswordValidity: Duration.days(7),
       },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
       signInCaseSensitive: false,

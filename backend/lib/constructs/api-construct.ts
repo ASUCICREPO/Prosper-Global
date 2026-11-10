@@ -12,13 +12,22 @@ export interface ApiConstructProps {
   userPool: cognito.IUserPool;
   uploadValidatorFn: lambda.IFunction;
   reportGeneratorFn: lambda.IFunction;
+  programManagerFn: lambda.IFunction;
   stateMachine: sfn.IStateMachine;
 }
 
 /**
- * API construct: REST API with Cognito authorizer, CORS, access logging.
- * Routes: POST /upload, GET /status/{assessmentId}, GET /reports,
- *         GET /reports/{reportId}, POST /pipeline/start
+ * API construct: REST API with CORS and access logging.
+ * Routes:
+ *   POST /upload                                   presigned upload URL (recording in a program)
+ *   GET  /status/{assessmentId}                    recording status
+ *   POST /pipeline/start                           start processing a recording
+ *   GET  /programs                                 list programs (created by tagged uploads)
+ *   GET  /programs/{programId}                     program + recordings
+ *   GET|POST /programs/{programId}/reports         list / generate report versions
+ *   GET  /programs/{programId}/reports/{reportId}  report HTML
+ *   GET  /reports                                  all program reports (filters via query)
+ *   GET  /recordings/{recordingId}/transcript      redacted transcript
  */
 export class ApiConstruct extends Construct {
   public readonly apiUrl: string;
@@ -65,19 +74,39 @@ export class ApiConstruct extends Construct {
       },
     });
 
-    // --- Cognito Authorizer ---
+    // --- Cognito authorizer on every route ---
+    // Decision: Cognito User Pool authorizer (ID token in Authorization header) | gives each
+    //   Lambda verified claims (sub, email, name) so uploads and generated reports are
+    //   attributed to the signed-in user. CORS preflight (OPTIONS) stays unauthenticated.
     const authorizer = new apigateway.CognitoUserPoolsAuthorizer(this, 'CognitoAuthorizer', {
       cognitoUserPools: [props.userPool],
+      identitySource: 'method.request.header.Authorization',
     });
-
-    const authMethodOptions: apigateway.MethodOptions = {
+    const cognitoAuth: apigateway.MethodOptions = {
       authorizer,
       authorizationType: apigateway.AuthorizationType.COGNITO,
     };
 
+    // Authorizer rejections (401/403) and other gateway errors need CORS headers too,
+    // otherwise the browser reports a CORS failure instead of "please sign in".
+    for (const [id, type] of [
+      ['Default4xx', apigateway.ResponseType.DEFAULT_4XX],
+      ['Default5xx', apigateway.ResponseType.DEFAULT_5XX],
+    ] as const) {
+      this.api.addGatewayResponse(id, {
+        type,
+        responseHeaders: {
+          'Access-Control-Allow-Origin': 'method.request.header.origin',
+          'Access-Control-Allow-Headers': "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token'",
+          'Vary': "'Origin'",
+        },
+      });
+    }
+
     // --- Integrations ---
     const uploadIntegration = new apigateway.LambdaIntegration(props.uploadValidatorFn);
     const reportIntegration = new apigateway.LambdaIntegration(props.reportGeneratorFn);
+    const programIntegration = new apigateway.LambdaIntegration(props.programManagerFn);
 
     // Pipeline start: inline Lambda-backed integration that calls Step Functions
     // We use the upload-validator Lambda as a proxy to start execution (the actual
@@ -132,26 +161,49 @@ export class ApiConstruct extends Construct {
 
     // POST /upload
     const uploadResource = this.api.root.addResource('upload');
-    uploadResource.addMethod('POST', uploadIntegration, authMethodOptions);
+    uploadResource.addMethod('POST', uploadIntegration, cognitoAuth);
 
-    // GET /status/{assessmentId} — uses upload-validator for now (status check stub)
+    // GET /status/{assessmentId}
     const statusResource = this.api.root.addResource('status');
     const assessmentIdResource = statusResource.addResource('{assessmentId}');
-    assessmentIdResource.addMethod('GET', uploadIntegration, authMethodOptions);
+    assessmentIdResource.addMethod('GET', uploadIntegration, cognitoAuth);
 
-    // GET /reports
+    // GET /reports — every program report (filter with ?programId=&location=)
     const reportsResource = this.api.root.addResource('reports');
-    reportsResource.addMethod('GET', reportIntegration, authMethodOptions);
+    reportsResource.addMethod('GET', reportIntegration, cognitoAuth);
 
-    // GET /reports/{reportId}
-    const reportIdResource = reportsResource.addResource('{reportId}');
-    reportIdResource.addMethod('GET', reportIntegration, authMethodOptions);
+    // /programs
+    const programsResource = this.api.root.addResource('programs');
+    // Programs are created implicitly by uploads tagged with a new program name
+    programsResource.addMethod('GET', programIntegration, cognitoAuth);
+
+    // /programs/{programId}
+    const programIdResource = programsResource.addResource('{programId}');
+    programIdResource.addMethod('GET', programIntegration, cognitoAuth);
+
+    // /programs/{programId}/reports[/{reportId}]
+    const programReportsResource = programIdResource.addResource('reports');
+    programReportsResource.addMethod('GET', reportIntegration, cognitoAuth);
+    programReportsResource.addMethod('POST', reportIntegration, cognitoAuth);
+    programReportsResource.addResource('{reportId}').addMethod('GET', reportIntegration, cognitoAuth);
+
+    // POST /programs/{programId}/batches/{batchId}/complete — upload batch closed by the browser
+    programIdResource.addResource('batches')
+      .addResource('{batchId}')
+      .addResource('complete')
+      .addMethod('POST', reportIntegration, cognitoAuth);
+
+    // GET /recordings/{recordingId}/transcript
+    this.api.root.addResource('recordings')
+      .addResource('{recordingId}')
+      .addResource('transcript')
+      .addMethod('GET', programIntegration, cognitoAuth);
 
     // POST /pipeline/start
     const pipelineResource = this.api.root.addResource('pipeline');
     const startResource = pipelineResource.addResource('start');
     startResource.addMethod('POST', startPipelineIntegration, {
-      ...authMethodOptions,
+      ...cognitoAuth,
       methodResponses: [
         {
           statusCode: '200',

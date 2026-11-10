@@ -1,9 +1,8 @@
 import * as cdk from 'aws-cdk-lib';
 import { Aspects, Stack } from 'aws-cdk-lib';
 import * as amplify from 'aws-cdk-lib/aws-amplify';
-import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
-import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
+import { AwsSolutionsChecks } from 'cdk-nag';
 
 export interface AcornHostingStackProps extends cdk.StackProps {
   coreStackName: string;
@@ -26,22 +25,10 @@ export class AcornHostingStack extends Stack {
     if (githubRepo && githubToken) {
       const [githubOwner, repoName] = githubRepo.split('/');
 
-      // Amplify service role
-      const amplifyServiceRole = new iam.Role(this, 'AmplifyServiceRole', {
-        assumedBy: new iam.CompositePrincipal(
-          new iam.ServicePrincipal('amplify.amazonaws.com'),
-          new iam.ServicePrincipal(`amplify.${this.region}.amazonaws.com`),
-        ),
-        managedPolicies: [
-          iam.ManagedPolicy.fromAwsManagedPolicyName('AdministratorAccess-Amplify'),
-        ],
-      });
-
       const amplifyApp = new amplify.CfnApp(this, 'AmplifyApp', {
         name: 'acorn-frontend',
         repository: `https://github.com/${githubOwner}/${repoName}`,
         accessToken: githubToken,
-        iamServiceRole: amplifyServiceRole.roleArn,
         platform: 'WEB_COMPUTE',
         buildSpec: [
           'version: 1',
@@ -91,11 +78,7 @@ export class AcornHostingStack extends Stack {
         exportName: `${this.stackName}-AmplifyAppUrl`,
       });
 
-      NagSuppressions.addResourceSuppressions(amplifyServiceRole, [{
-        id: 'AwsSolutions-IAM4',
-        reason: 'AdministratorAccess-Amplify is the AWS-recommended managed policy for Amplify service roles — required for SSR compute, build, and deploy',
-        appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/AdministratorAccess-Amplify'],
-      }], true);
+      // cdk-nag: Amplify uses default service permissions (no custom role)
     }
     // When no GitHub token/repo: stack is empty (allows local dev without Amplify).
   }
