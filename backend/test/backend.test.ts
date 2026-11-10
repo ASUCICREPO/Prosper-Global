@@ -1,5 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { AcornCoreStack } from '../lib/core-stack.js';
 import { AcornHostingStack } from '../lib/hosting-stack.js';
 import { AcornApiStack } from '../lib/api-stack.js';
@@ -33,12 +33,61 @@ describe('ACoRN Backend Stacks', () => {
 
   test('CoreStack creates DynamoDB tables', () => {
     const template = Template.fromStack(coreStack);
-    template.resourceCountIs('AWS::DynamoDB::GlobalTable', 2); // assessments + token-map
+    template.resourceCountIs('AWS::DynamoDB::GlobalTable', 3); // assessments + token-map + programs
+  });
+
+  test('CoreStack programs table and recordings-by-program index', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      KeySchema: [
+        { AttributeName: 'programId', KeyType: 'HASH' },
+        { AttributeName: 'sk', KeyType: 'RANGE' },
+      ],
+    });
+    template.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      GlobalSecondaryIndexes: [Match.objectLike({
+        IndexName: 'byProgram',
+        KeySchema: [
+          { AttributeName: 'programId', KeyType: 'HASH' },
+          { AttributeName: 'createdAt', KeyType: 'RANGE' },
+        ],
+      })],
+    });
+  });
+
+  test('ApiStack requires Cognito on every non-preflight method', () => {
+    const template = Template.fromStack(apiStack);
+    template.resourceCountIs('AWS::ApiGateway::Authorizer', 1);
+    const methods = Object.values(template.findResources('AWS::ApiGateway::Method'))
+      .map((m) => m.Properties as { HttpMethod: string; AuthorizationType?: string });
+    const unauthenticated = methods.filter((m) => m.HttpMethod !== 'OPTIONS' && m.AuthorizationType !== 'COGNITO_USER_POOLS');
+    expect(methods.length).toBeGreaterThan(8);
+    expect(unauthenticated).toEqual([]);
+  });
+
+  test('ApiStack exposes program routes and drops the per-file aggregator step', () => {
+    const template = Template.fromStack(apiStack);
+    for (const part of ['programs', '{programId}', 'reports', 'recordings', 'transcript', 'batches', '{batchId}', 'complete']) {
+      template.hasResourceProperties('AWS::ApiGateway::Resource', { PathPart: part });
+    }
+    const definition = JSON.stringify(template.findResources('AWS::StepFunctions::StateMachine'));
+    expect(definition).toContain('ReportGenerate');
+    // Failed recordings still finish their upload batch
+    expect(definition).toContain('BatchFinishFailed');
+    expect(definition).not.toContain('Aggregate');
   });
 
   test('CoreStack creates KMS key', () => {
     const template = Template.fromStack(coreStack);
     template.resourceCountIs('AWS::KMS::Key', 1);
+  });
+
+  test('CoreStack user pool allows admin-created accounts only', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::Cognito::UserPool', {
+      AdminCreateUserConfig: Match.objectLike({ AllowAdminCreateUserOnly: true }),
+      Policies: { PasswordPolicy: Match.objectLike({ TemporaryPasswordValidityDays: 7 }) },
+    });
   });
 
   test('CoreStack creates Cognito resources', () => {
@@ -68,4 +117,34 @@ describe('ACoRN Backend Stacks', () => {
     const template = Template.fromStack(apiStack);
     template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
   });
+  test('Transcription polling waits outside Lambda and only then translates', () => {
+    const template = Template.fromStack(apiStack).toJSON();
+    const machine: any = Object.values(template.Resources).find((r: any) => r.Type === 'AWS::StepFunctions::StateMachine');
+    const definition = machine.Properties.DefinitionString['Fn::Join'][1]
+      .map((part: any) => typeof part === 'string' ? part : 'TOKEN').join('');
+    const states = JSON.parse(definition).States;
+    expect(states.TranscribeStart.Next).toBe('WaitForTranscription');
+    expect(states.WaitForTranscription).toMatchObject({ Type: 'Wait', Seconds: 15, Next: 'TranscribeHandle' });
+    expect(states.TranscribeHandle.Next).toBe('TranscriptionComplete');
+    expect(states.TranscriptionComplete.Choices[0]).toMatchObject({ StringEquals: 'transcribing', Next: 'WaitForTranscription' });
+    expect(states.TranscriptionComplete.Default).toBe('Translate');
+  });
+
+  test('Data bucket retains SSL and public access protection without Transcribe service grants', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true, BlockPublicPolicy: true,
+        IgnorePublicAcls: true, RestrictPublicBuckets: true,
+      },
+      VersioningConfiguration: { Status: 'Enabled' },
+    });
+    template.hasResourceProperties('AWS::S3::BucketPolicy', {
+      PolicyDocument: { Statement: Match.arrayWith([Match.objectLike({
+        Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+      })]) },
+    });
+    expect(JSON.stringify(template.toJSON())).not.toContain('transcribe.amazonaws.com');
+  });
+
 });

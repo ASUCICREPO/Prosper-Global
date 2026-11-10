@@ -1,144 +1,153 @@
 'use client';
 
 /**
- * ReportViewer
+ * ReportViewer — one report version in a sandboxed iframe, with download,
+ * save-as-PDF, full-screen and a switcher to the program's other versions.
  *
- * Fetches a single report and renders its HTML content in a sandboxed iframe.
- * Includes metadata header, back navigation, and a placeholder PDF download button.
+ * Decision: iframe srcDoc with sandbox="allow-same-origin" (no allow-scripts) |
+ * generated reports are static HTML; same-origin lets us size the iframe to its content.
  */
 
-import { useEffect } from 'react';
+import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { FiArrowLeft, FiDownload, FiFileText } from 'react-icons/fi';
-import { useReports } from '@/hooks/use-reports';
+import { toast } from 'sonner';
+import { ArrowLeft, Download, ExternalLink, Printer, Zap } from 'lucide-react';
+import { latestPerScope, reportHref } from '@/components/reports/report-versions-table';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Select } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useProgramReports, useReportHtml } from '@/hooks/use-reports';
+import { errorMessage } from '@/lib/api-client';
+import { downloadReport, openReport, reportLabel } from '@/lib/services/reports';
+import { formatDateTime } from '@/lib/utils';
 
-interface ReportViewerProps {
-  reportId: string;
-}
-
-function formatDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleDateString(undefined, {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
-  } catch {
-    return dateStr;
-  }
-}
-
-export default function ReportViewer({ reportId }: ReportViewerProps) {
+export default function ReportViewer({ programId, reportId }: { programId: string; reportId: string }) {
   const router = useRouter();
-  const { reportDetail, detailLoading, detailError, getReportDetail } = useReports();
+  const { html, isLoading, error } = useReportHtml(programId, reportId);
+  const { reports } = useProgramReports(programId);
+  const [iframeHeight, setIframeHeight] = useState(900);
 
-  useEffect(() => {
-    if (reportId) {
-      getReportDetail(reportId);
-    }
-  }, [reportId, getReportDetail]);
+  const report = reports.find((r) => r.id === reportId);
+  const latestIds = useMemo(() => latestPerScope(reports), [reports]);
+  // Other versions with the same scope, newest first
+  const siblings = report ? reports.filter((r) => r.scopeKey === report.scopeKey) : [];
 
-  // Loading state
-  if (detailLoading) {
+  const back = (
+    <Button variant="outline" asChild data-testid="back-btn">
+      <Link href={`/programs/${encodeURIComponent(programId)}`}>
+        <ArrowLeft /> Back to program
+      </Link>
+    </Button>
+  );
+
+  if (isLoading) {
     return (
-      <div data-testid="report-viewer" className="space-y-4">
-        <div className="h-8 w-48 animate-pulse rounded bg-neutral-200 dark:bg-neutral-700" />
-        <div className="h-64 animate-pulse rounded-lg border border-neutral-200 bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800" />
+      <div className="space-y-4" data-testid="report-viewer">
+        <Skeleton className="h-10 w-48" />
+        <Skeleton className="h-20" />
+        <Skeleton className="h-[600px]" />
       </div>
     );
   }
 
-  // Error state
-  if (detailError) {
+  if (error || !html) {
     return (
-      <div data-testid="report-viewer">
-        <button
-          type="button"
-          onClick={() => router.push('/reports')}
-          data-testid="back-btn"
-          className="mb-4 flex h-11 min-h-[44px] items-center gap-2 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-          aria-label="Back to reports list"
-        >
-          <FiArrowLeft className="h-4 w-4" />
-          Back to Reports
-        </button>
-        <div
-          className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400"
-          role="alert"
-        >
-          {detailError}
-        </div>
-      </div>
-    );
-  }
-
-  // No data yet
-  if (!reportDetail) {
-    return (
-      <div data-testid="report-viewer" className="p-8 text-center text-neutral-500">
-        Report not found.
+      <div className="space-y-4" data-testid="report-viewer">
+        {back}
+        <Alert variant="destructive">
+          <AlertDescription>{error ?? 'Report not found.'}</AlertDescription>
+        </Alert>
       </div>
     );
   }
 
   return (
-    <div data-testid="report-viewer">
-      {/* Navigation & actions */}
+    <div data-testid="report-viewer" className="animate-fade-slide-up">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => router.push('/reports')}
-          data-testid="back-btn"
-          className="flex h-11 min-h-[44px] items-center gap-2 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-          aria-label="Back to reports list"
-        >
-          <FiArrowLeft className="h-4 w-4" />
-          Back to Reports
-        </button>
-
-        <button
-          type="button"
-          onClick={() => alert('PDF export coming soon')}
-          data-testid="download-pdf-btn"
-          className="flex h-11 min-h-[44px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-white hover:bg-primary-dark"
-          aria-label="Download report as PDF"
-        >
-          <FiDownload className="h-4 w-4" />
-          Download PDF
-        </button>
-      </div>
-
-      {/* Report metadata header */}
-      <div className="mb-4 rounded-lg border border-neutral-200 bg-white p-4 dark:border-neutral-700 dark:bg-neutral-800">
-        <div className="flex items-start gap-3">
-          <FiFileText className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-          <div>
-            <h2 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100">
-              {reportDetail.location}
-            </h2>
-            <p className="text-sm text-neutral-500 dark:text-neutral-400">
-              Generated {formatDate(reportDetail.generatedAt)}
-            </p>
-            {reportDetail.summary && (
-              <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-                {reportDetail.summary}
-              </p>
-            )}
-          </div>
+        {back}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => openReport(html)} data-testid="open-report-btn">
+            <ExternalLink /> Full screen
+          </Button>
+          <Button variant="outline" onClick={() => openReport(html, { print: true })} data-testid="download-pdf-btn">
+            <Printer /> Save as PDF
+          </Button>
+          <Button
+            disabled={!report}
+            onClick={() => report && downloadReport(report, html).catch((err) => toast.error('Download failed', { description: errorMessage(err) }))}
+            data-testid="download-report-btn"
+          >
+            <Download /> Download
+          </Button>
         </div>
       </div>
 
-      {/* Sandboxed iframe for report HTML */}
-      <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-700">
+      {report && (
+        <Card className="mb-4">
+          <CardContent className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0">
+              <p className="truncate text-sm text-muted-foreground">{report.programName}</p>
+              <h2 className="flex items-center gap-2 text-lg font-semibold">
+                {reportLabel(report)}
+                {latestIds.has(report.id) ? <Badge variant="success">Latest</Badge> : <Badge variant="muted">Older version</Badge>}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Generated {formatDateTime(report.generatedAt, 'long')} ·{' '}
+                {report.trigger === 'auto' ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Zap className="size-3" /> automatically
+                    {report.batch && ` after an upload of ${report.batch.recordingCount}`}
+                  </span>
+                ) : (
+                  `by ${report.generatedBy || 'unknown'}`
+                )}{' '}
+                · {report.recordingCount} recordings · {report.totalNeeds} needs
+              </p>
+            </div>
+            {siblings.length > 1 && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="version-switch" className="text-sm text-muted-foreground">
+                  Version
+                </label>
+                <Select
+                  id="version-switch"
+                  value={report.id}
+                  onChange={(e) => {
+                    const target = siblings.find((r) => r.id === e.target.value);
+                    if (target) router.push(reportHref(target));
+                  }}
+                  className="h-9 w-56"
+                >
+                  {siblings.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      v{r.version} — {formatDateTime(r.generatedAt)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card className="overflow-hidden">
         <iframe
           data-testid="report-iframe"
-          src={reportDetail.htmlUrl}
+          srcDoc={html}
           sandbox="allow-same-origin"
-          title={`Report for ${reportDetail.location}`}
-          className="h-[600px] w-full bg-white"
-          loading="lazy"
+          title={report ? `${report.programName} ${reportLabel(report)}` : 'Report'}
+          className="w-full bg-white"
+          style={{ height: iframeHeight }}
+          onLoad={(e) => {
+            const doc = e.currentTarget.contentDocument;
+            if (doc?.documentElement) setIframeHeight(Math.max(600, doc.documentElement.scrollHeight + 16));
+          }}
         />
-      </div>
+      </Card>
     </div>
   );
 }

@@ -1,60 +1,51 @@
 'use client';
 
 /**
- * Navbar
- *
- * Horizontal top bar with:
- * - ACoRN title/logo
- * - Current user email
- * - Sign-out button (min 44×44 px)
- * - Mobile hamburger menu button
+ * Navbar — top bar with the ACoRN mark, current user and mobile menu toggle.
  */
 
-import { FiMenu, FiLogOut } from 'react-icons/fi';
+import Link from 'next/link';
+import { Menu, LogOut, Sprout } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/auth-context';
 
-interface NavbarProps {
-  onMenuToggle: () => void;
-}
-
-export default function Navbar({ onMenuToggle }: NavbarProps) {
+export default function Navbar({ onMenuToggle }: { onMenuToggle: () => void }) {
   const { user, signOut } = useAuth();
 
   return (
     <header
       data-testid="navbar"
-      className="fixed top-0 right-0 left-0 z-30 flex h-16 items-center justify-between border-b border-neutral-200 bg-white px-4 dark:border-neutral-700 dark:bg-neutral-800 lg:pl-64"
+      className="fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between border-b bg-card/90 px-4 backdrop-blur"
     >
-      {/* Left section: hamburger + title */}
-      <div className="flex items-center gap-3">
-        <button
+      <div className="flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="icon"
           data-testid="menu-toggle"
-          type="button"
           aria-label="Toggle navigation menu"
           onClick={onMenuToggle}
-          className="flex h-11 w-11 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700 lg:hidden"
+          className="lg:hidden"
         >
-          <FiMenu className="h-6 w-6" />
-        </button>
-        <span className="text-xl font-bold text-primary">ACoRN</span>
+          <Menu className="size-5" />
+        </Button>
+        <Link href="/programs" className="flex items-center gap-2 rounded-md px-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Sprout className="size-4.5" aria-hidden="true" />
+          </span>
+          <span className="text-lg font-bold tracking-tight">ACoRN</span>
+        </Link>
       </div>
 
-      {/* Right section: user info + sign out */}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-3">
         {user && (
-          <span className="hidden text-sm text-neutral-600 dark:text-neutral-300 sm:inline">
-            {user.email ?? user.username}
+          <span className="hidden text-right leading-tight sm:block" data-testid="navbar-user">
+            <span className="block text-sm font-medium">{user.displayName}</span>
+            {user.email && user.email !== user.displayName && <span className="block text-xs text-muted-foreground">{user.email}</span>}
           </span>
         )}
-        <button
-          data-testid="sign-out-btn"
-          type="button"
-          aria-label="Sign out"
-          onClick={signOut}
-          className="flex h-11 w-11 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700"
-        >
-          <FiLogOut className="h-5 w-5" />
-        </button>
+        <Button variant="ghost" size="icon" data-testid="sign-out-btn" aria-label="Sign out" onClick={signOut}>
+          <LogOut className="size-4.5" />
+        </Button>
       </div>
     </header>
   );

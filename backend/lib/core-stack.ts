@@ -52,6 +52,14 @@ export class AcornCoreStack extends Stack {
       value: storage.assessmentsTable.tableArn,
       exportName: `${this.stackName}-AssessmentsTableArn`,
     });
+    new cdk.CfnOutput(this, 'ProgramsTableName', {
+      value: storage.programsTable.tableName,
+      exportName: `${this.stackName}-ProgramsTableName`,
+    });
+    new cdk.CfnOutput(this, 'ProgramsTableArn', {
+      value: storage.programsTable.tableArn,
+      exportName: `${this.stackName}-ProgramsTableArn`,
+    });
     new cdk.CfnOutput(this, 'TokenMapTableName', {
       value: storage.tokenMapTable.tableName,
       exportName: `${this.stackName}-TokenMapTableName`,

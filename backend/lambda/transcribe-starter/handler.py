@@ -1,29 +1,21 @@
-"""Transcribe Starter Lambda — starts AWS Transcribe jobs with speaker diarization."""
+"""Transcribe Starter Lambda — starts an AWS Transcribe job with speaker diarization."""
 
-import json
-import logging
 import os
-import time
+from urllib.parse import quote
 
 import boto3
+from botocore.exceptions import ClientError
 
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+from common import log_error, log_info, require_assessment_id, set_assessment_status
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
-ALLOWED_ORIGINS = os.environ.get('ALLOWED_ORIGINS', 'http://localhost:3000')
 
 transcribe_client = boto3.client('transcribe')
 s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
 
-CORS_HEADERS = {
-    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.split(',')[0] if ALLOWED_ORIGINS else '*',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
-    'Access-Control-Allow-Methods': 'OPTIONS,POST,GET',
-}
-
+# Languages passed to Transcribe explicitly; anything else uses auto-detection.
 LANGUAGE_MAP = {
     'fr-FR': 'fr-FR',
     'es-US': 'es-US',
@@ -32,104 +24,51 @@ LANGUAGE_MAP = {
 }
 
 
-def _extract_assessment_id(event):
-    """Extract assessmentId from Step Functions or API Gateway event formats."""
-    # Direct dict (Step Functions chaining)
-    assessment_id = event.get('assessmentId')
-    if assessment_id:
-        return assessment_id
-
-    # API Gateway response format — body as string
-    body = event.get('body', '{}')
-    if isinstance(body, str):
-        try:
-            parsed = json.loads(body)
-            assessment_id = parsed.get('assessmentId')
-            if assessment_id:
-                return assessment_id
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    # API Gateway response format — body as dict
-    if isinstance(body, dict):
-        assessment_id = body.get('assessmentId')
-        if assessment_id:
-            return assessment_id
-
-    return None
-
-
 def lambda_handler(event, context):
     """Start an AWS Transcribe job for the uploaded audio."""
-    logger.info(json.dumps({'message': 'Transcribe starter invoked', 'event_keys': list(event.keys())}))
-
     try:
-        assessment_id = _extract_assessment_id(event)
-        if not assessment_id:
-            logger.error(json.dumps({'message': 'Missing assessmentId in event'}))
-            raise ValueError('Missing assessmentId')
+        assessment_id = require_assessment_id(event)
+        log_info('Starting transcription', assessmentId=assessment_id)
 
-        logger.info(json.dumps({'message': 'Starting transcription', 'assessmentId': assessment_id}))
-
-        # Read assessment record to get s3Key and language
         table = dynamodb.Table(ASSESSMENTS_TABLE)
-        response = table.get_item(Key={'assessmentId': assessment_id})
-        item = response.get('Item', {})
+        item = table.get_item(Key={'assessmentId': assessment_id}, ConsistentRead=True).get('Item', {})
         s3_key = item.get('s3Key', '')
         language = item.get('language', '')
 
-        # Handle Burmese — Whisper fallback not yet implemented
+        if not item or not BUCKET_NAME or not s3_key.startswith(f'raw/{assessment_id}/'):
+            raise ValueError('Assessment must reference an uploaded object in its raw prefix')
+        # Verify the exact stored key before handing the URI to Transcribe.
+        s3_client.head_object(Bucket=BUCKET_NAME, Key=s3_key)
         if language == 'my-MM':
-            logger.warning(json.dumps({
-                'message': 'Whisper fallback not yet implemented for Burmese',
-                'assessmentId': assessment_id,
-            }))
-            table.update_item(
-                Key={'assessmentId': assessment_id},
-                UpdateExpression='SET #s = :s',
-                ExpressionAttributeNames={'#s': 'status'},
-                ExpressionAttributeValues={':s': 'transcribed'},
-            )
-            return {
-                'assessmentId': assessment_id,
-                'transcriptionJobName': 'burmese-stub',
-                'status': 'transcribed',
-                'transcriptS3Key': '',
-            }
+            raise ValueError('Burmese transcription is not implemented')
 
-        # Map language code for Transcribe
-        mapped_language = LANGUAGE_MAP.get(language, language)
+        job_name = f'acorn-{assessment_id}'
+        job_params = {
+            'TranscriptionJobName': job_name,
+            'Media': {'MediaFileUri': f"s3://{BUCKET_NAME}/{quote(s3_key, safe='/')}"},
+            'OutputBucketName': BUCKET_NAME,
+            'OutputKey': f'work/{assessment_id}/transcript.json',
+            'Settings': {'ShowSpeakerLabels': True, 'MaxSpeakerLabels': 10},
+        }
+        mapped_language = LANGUAGE_MAP.get(language)
+        if mapped_language:
+            job_params['LanguageCode'] = mapped_language
+        else:
+            job_params['IdentifyLanguage'] = True
 
-        # Build unique job name
-        job_name = f'acorn-{assessment_id}-{int(time.time())}'
+        try:
+            transcribe_client.start_transcription_job(**job_params)
+        except ClientError as exc:
+            # A retry after a lost response must reuse the assessment's existing job.
+            if exc.response['Error']['Code'] != 'ConflictException':
+                raise
+            existing = transcribe_client.get_transcription_job(TranscriptionJobName=job_name)['TranscriptionJob']
+            if existing.get('Media') != job_params['Media']:
+                raise ValueError('Existing transcription job references different media') from exc
 
-        # Start transcription job with speaker diarization
-        transcribe_client.start_transcription_job(
-            TranscriptionJobName=job_name,
-            Media={'MediaFileUri': f's3://{BUCKET_NAME}/{s3_key}'},
-            LanguageCode=mapped_language,
-            OutputBucketName=BUCKET_NAME,
-            OutputKey=f'work/{assessment_id}/transcript.json',
-            Settings={
-                'ShowSpeakerLabels': True,
-                'MaxSpeakerLabels': 10,
-            },
-        )
-
-        logger.info(json.dumps({
-            'message': 'Transcription job started',
-            'assessmentId': assessment_id,
-            'jobName': job_name,
-            'language': mapped_language,
-        }))
-
-        # Update status to transcribing
-        table.update_item(
-            Key={'assessmentId': assessment_id},
-            UpdateExpression='SET #s = :s',
-            ExpressionAttributeNames={'#s': 'status'},
-            ExpressionAttributeValues={':s': 'transcribing'},
-        )
+        log_info('Transcription job started', assessmentId=assessment_id, jobName=job_name,
+                 language=mapped_language or 'auto-detect')
+        set_assessment_status(table, assessment_id, 'transcribing')
 
         return {
             'assessmentId': assessment_id,
@@ -137,5 +76,5 @@ def lambda_handler(event, context):
             'status': 'transcribing',
         }
     except Exception as e:
-        logger.error(json.dumps({'message': 'Transcribe start failed', 'error': str(e)}))
+        log_error('Transcribe start failed', error=str(e))
         raise
