@@ -142,5 +142,32 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result['reportId'], 'r9')
 
 
+class AnalysisViewTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('program_manager', ROOT / 'lambda' / 'program-manager' / 'handler.py')
+        self.pm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pm)
+
+    def test_shapes_extractor_output_and_redaction_counts(self):
+        item = {'assessmentId': 'a1', 'piiCount': 14, 'redactionCounts': {'comprehendPii': 7, 'regex': 1}}
+        extracted = {
+            'summary': 'Broken borehole.', 'location': 'La Guajira',
+            'needs': [{'category': 'water', 'severity': 'high', 'description': 'No water', 'quote': '"It broke."'}, 'junk'],
+            'keyQuotes': ['q1', {'bad': 1}], 'demographics': {'children': 3, 'women': 'many'},
+        }
+        view = self.pm.analysis_view(item, extracted)
+        self.assertTrue(view['available'])
+        self.assertEqual(view['needs'], [{'category': 'water', 'severity': 'high', 'description': 'No water',
+                                          'affectedPopulation': '', 'quote': '"It broke."'}])
+        self.assertEqual(view['keyQuotes'], ['q1'])
+        self.assertEqual(view['demographics'], {'children': 3})
+        self.assertEqual(view['redaction'], {'total': 14, 'checks': {'comprehendPii': 7, 'regex': 1}})
+
+    def test_not_extracted_yet(self):
+        view = self.pm.analysis_view({'assessmentId': 'a1'}, None)
+        self.assertFalse(view['available'])
+        self.assertEqual(view['needs'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

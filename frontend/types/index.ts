@@ -58,7 +58,38 @@ export interface Program {
   processedCount?: number;
   processingCount?: number;
   failedCount?: number;
+  /** Recordings already included in an All (whole-program) report */
+  reportedCount?: number;
   lastUploadAt?: string;
+  /** YYYY-MM-DD range of the recordings' dates (interview date, else upload date) */
+  firstRecordingDate?: string;
+  lastRecordingDate?: string;
+  /** Language codes chosen at upload */
+  languages?: string[];
+}
+
+/** One identified need in a recording's analysis. */
+export interface RecordingNeed {
+  category: string;
+  severity: string;
+  description: string;
+  affectedPopulation: string;
+  quote: string;
+}
+
+/** GET /recordings/{id}/analysis — per-recording report data (read-only). */
+export interface RecordingAnalysis {
+  recordingId: string;
+  /** false until the recording has been analysed */
+  available: boolean;
+  summary: string;
+  locationMentioned: string;
+  needs: RecordingNeed[];
+  urgentIssues: string[];
+  recommendations: string[];
+  keyQuotes: string[];
+  demographics: Record<string, number>;
+  redaction: { total?: number | null; checks: Record<string, number> };
 }
 
 /** GET /programs/{id} */

@@ -14,11 +14,12 @@ import { Authenticator } from '@aws-amplify/ui-react';
 import '@aws-amplify/ui-react/styles.css';
 import ConfigureAmplifyClientSide from '@/lib/amplify-config';
 import { AuthContextProvider } from '@/contexts/auth-context';
-import LoginHeader from '@/components/auth/login-page';
+import LoginHeader, { LoginFooter, SignInHeader } from '@/components/auth/login-page';
 
 const formFields = {
   signIn: {
-    username: { label: 'Email', placeholder: 'you@organisation.org' },
+    username: { label: 'Work email', placeholder: 'you@organisation.org' },
+    password: { label: 'Password', placeholder: '' },
   },
   forceNewPassword: {
     password: { label: 'New password', placeholder: 'Choose a new password' },
@@ -31,7 +32,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       <ConfigureAmplifyClientSide />
       <Authenticator.Provider>
         <div className="acorn-auth">
-          <Authenticator hideSignUp loginMechanisms={['email']} formFields={formFields} components={{ Header: LoginHeader }}>
+          <Authenticator hideSignUp loginMechanisms={['email']} formFields={formFields} components={{ Header: LoginHeader, Footer: LoginFooter, SignIn: { Header: SignInHeader } }}>
             <AuthContextProvider>{children}</AuthContextProvider>
           </Authenticator>
         </div>

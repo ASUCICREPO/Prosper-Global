@@ -8,17 +8,17 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground shadow-sm hover:bg-primary/90',
-        destructive: 'bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90',
-        outline: 'border bg-card text-foreground shadow-xs hover:bg-muted',
+        default: 'bg-primary font-semibold text-primary-foreground hover:bg-brand-dark',
+        destructive: 'bg-destructive font-semibold text-destructive-foreground hover:bg-destructive/90',
+        outline: 'border border-input bg-card text-foreground hover:bg-subtle',
         secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
         ghost: 'text-foreground hover:bg-muted',
         link: 'text-primary underline-offset-4 hover:underline',
       },
       size: {
-        default: 'h-10 px-4 has-[>svg]:px-3',
-        sm: 'h-8 gap-1.5 px-3 text-xs has-[>svg]:px-2.5',
-        lg: 'h-11 px-6 has-[>svg]:px-4',
+        default: 'h-11 px-4 has-[>svg]:px-3.5',
+        sm: 'h-9 gap-1.5 px-3 text-[13px] has-[>svg]:px-2.5',
+        lg: 'h-12 px-6 has-[>svg]:px-4',
         icon: 'size-10',
       },
     },

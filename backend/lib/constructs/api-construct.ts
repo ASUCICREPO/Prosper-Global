@@ -28,6 +28,7 @@ export interface ApiConstructProps {
  *   GET  /programs/{programId}/reports/{reportId}  report HTML
  *   GET  /reports                                  all program reports (filters via query)
  *   GET  /recordings/{recordingId}/transcript      redacted transcript
+ *   GET  /recordings/{recordingId}/analysis        per-recording analysis (read-only)
  */
 export class ApiConstruct extends Construct {
   public readonly apiUrl: string;
@@ -193,11 +194,10 @@ export class ApiConstruct extends Construct {
       .addResource('complete')
       .addMethod('POST', reportIntegration, cognitoAuth);
 
-    // GET /recordings/{recordingId}/transcript
-    this.api.root.addResource('recordings')
-      .addResource('{recordingId}')
-      .addResource('transcript')
-      .addMethod('GET', programIntegration, cognitoAuth);
+    // GET /recordings/{recordingId}/transcript, GET /recordings/{recordingId}/analysis
+    const recordingIdResource = this.api.root.addResource('recordings').addResource('{recordingId}');
+    recordingIdResource.addResource('transcript').addMethod('GET', programIntegration, cognitoAuth);
+    recordingIdResource.addResource('analysis').addMethod('GET', programIntegration, cognitoAuth);
 
     // POST /pipeline/start
     const pipelineResource = this.api.root.addResource('pipeline');

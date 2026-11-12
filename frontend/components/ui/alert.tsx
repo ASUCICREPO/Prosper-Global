@@ -3,14 +3,14 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const alertVariants = cva(
-  "flex gap-3 rounded-lg border p-4 text-sm [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0",
+  "flex gap-3 rounded-md border px-4 py-3 text-sm [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
       variant: {
-        info: 'border-info/20 bg-info/5 text-foreground [&>svg]:text-info',
-        success: 'border-success/25 bg-success/5 text-foreground [&>svg]:text-success',
-        warning: 'border-warning/25 bg-warning/5 text-foreground [&>svg]:text-warning',
-        destructive: 'border-destructive/25 bg-destructive/5 text-foreground [&>svg]:text-destructive',
+        info: 'border-transparent bg-subtle text-foreground [&>svg]:text-info',
+        success: 'border-transparent bg-success-soft text-foreground [&>svg]:text-primary',
+        warning: 'border-transparent bg-warning-soft text-foreground [&>svg]:text-warning',
+        destructive: 'border-transparent bg-destructive-soft text-foreground [&>svg]:text-destructive',
       },
     },
     defaultVariants: { variant: 'info' },

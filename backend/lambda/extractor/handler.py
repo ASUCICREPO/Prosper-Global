@@ -28,12 +28,14 @@ SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
 
 EXTRACTION_PROMPT = """Analyze this humanitarian needs assessment interview transcript and extract structured data in JSON format with these fields:
 {
+  "summary": "string - 2-3 sentence plain-language summary of what participants describe",
   "location": "string - the ONE place this interview was conducted in or is about (e.g. village/town/district, country), as specific as the transcript allows; empty string if it cannot be determined",
   "needs": [{
     "category": "string (one of: food, water, shelter, health, education, protection, livelihood)",
     "severity": "string (one of: critical, high, medium, low)",
     "description": "string - brief description of the need",
-    "affectedPopulation": "string - who is affected"
+    "affectedPopulation": "string - who is affected",
+    "quote": "string - one short verbatim quote from the transcript supporting this need, or empty string"
   }],
   "demographics": {
     "totalMentioned": "number",

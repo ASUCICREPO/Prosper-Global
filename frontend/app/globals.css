@@ -4,85 +4,62 @@
 @source "../components";
 
 /*
- * Design tokens (shadcn-style). Components use the semantic names
- * (bg-card, text-muted-foreground, bg-primary, text-destructive, ...) instead of
- * raw palette colors, so light/dark and branding change in one place.
+ * Design tokens — from the ACoRN Figma file (Foundations). Components use the
+ * semantic names (bg-card, text-muted-foreground, bg-primary, ...) so branding
+ * changes in one place. Light theme only, as designed.
  */
 :root {
-  --radius: 0.75rem;
+  --radius: 14px;
 
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  /* Figma: color-ground / surface / ink */
+  --background: #f4f5f2;
+  --foreground: #16201d;
   --card: #ffffff;
-  --card-foreground: #0f172a;
+  --card-foreground: #16201d;
   --popover: #ffffff;
-  --popover-foreground: #0f172a;
+  --popover-foreground: #16201d;
 
-  --primary: #2563eb;
+  /* Figma: color-brand / brand-dark / brand-soft */
+  --primary: #0e6b58;
   --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #0f172a;
-  --muted: #f1f5f9;
-  --muted-foreground: #64748b;
-  --accent: #eef2ff;
-  --accent-foreground: #1e3a8a;
+  --brand-dark: #0a5244;
+  --brand-soft: #e3f0ec;
 
-  --destructive: #dc2626;
-  --destructive-foreground: #ffffff;
-  --success: #16a34a;
+  --secondary: #eef1ee;
+  --secondary-foreground: #16201d;
+  --muted: #eef1ee;            /* neutral-soft */
+  --muted-foreground: #55625d; /* color-muted */
+  --neutral-text: #3e4a45;
+  --accent: #e3f0ec;
+  --accent-foreground: #0a5244;
+  --subtle: #f8f9f7;           /* step cards, panels */
+  --track: #e3e8e4;            /* progress tracks */
+  --divider: #e5e9e6;
+  --logo-tile: #173a39;
+  --logo-mark: #63d1c7;
+
+  /* Status tones (Pill: Brand / Info / Warn / High / Neutral) */
+  --success: #0e6b58;
   --success-foreground: #ffffff;
-  --warning: #d97706;
+  --success-soft: #e3f0ec;
+  --info: #1a4f8c;
+  --info-soft: #e6eef8;
+  --warning: #7a4508;
   --warning-foreground: #ffffff;
-  --info: #2563eb;
+  --warning-soft: #fbefdd;
+  --destructive: #8e2a17;
+  --destructive-foreground: #ffffff;
+  --destructive-soft: #fbe3dd;
 
-  --border: #e2e8f0;
-  --input: #cbd5e1;
-  --ring: #2563eb;
-
-  --sidebar: #ffffff;
-  --sidebar-foreground: #334155;
-  --sidebar-accent: rgba(37, 99, 235, 0.08);
-  --sidebar-accent-foreground: #2563eb;
-}
-
-/* Dark mode follows the OS setting (matches Tailwind's default `dark:` variant). */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0b1120;
-    --foreground: #e2e8f0;
-    --card: #111827;
-    --card-foreground: #e2e8f0;
-    --popover: #111827;
-    --popover-foreground: #e2e8f0;
-
-    --primary: #3b82f6;
-    --primary-foreground: #ffffff;
-    --secondary: #1e293b;
-    --secondary-foreground: #e2e8f0;
-    --muted: #1e293b;
-    --muted-foreground: #94a3b8;
-    --accent: #1e293b;
-    --accent-foreground: #bfdbfe;
-
-    --destructive: #ef4444;
-    --success: #22c55e;
-    --warning: #f59e0b;
-    --info: #60a5fa;
-
-    --border: #1f2937;
-    --input: #334155;
-    --ring: #3b82f6;
-
-    --sidebar: #0f172a;
-    --sidebar-foreground: #cbd5e1;
-    --sidebar-accent: rgba(59, 130, 246, 0.15);
-    --sidebar-accent-foreground: #93c5fd;
-  }
+  --border: #dde2de;  /* color-line */
+  --input: #c9d1cc;   /* color-line-strong */
+  --ring: #0e6b58;
 }
 
 @theme inline {
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+  --font-serif: var(--font-plex-serif), ui-serif, Georgia, serif;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -92,31 +69,40 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-brand-dark: var(--brand-dark);
+  --color-brand-soft: var(--brand-soft);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-neutral-text: var(--neutral-text);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
+  --color-subtle: var(--subtle);
+  --color-track: var(--track);
+  --color-divider: var(--divider);
+  --color-logo-tile: var(--logo-tile);
+  --color-logo-mark: var(--logo-mark);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
+  --color-success-soft: var(--success-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
-  --color-info: var(--info);
+  --color-warning-soft: var(--warning-soft);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-soft: var(--destructive-soft);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  /* Figma radius/sm 8, md 10, lg 14 */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
 }
 
 @layer base {
@@ -129,25 +115,45 @@
   }
 }
 
-/* Amplify Authenticator (sign-in / sign-up) themed with the ACoRN tokens */
+/* Amplify Authenticator (sign in) styled as the Figma "Sign in" card */
 .acorn-auth [data-amplify-authenticator] {
-  --amplify-colors-brand-primary-10: color-mix(in srgb, var(--primary) 8%, transparent);
+  --amplify-colors-brand-primary-10: var(--brand-soft);
   --amplify-colors-brand-primary-80: var(--primary);
-  --amplify-colors-brand-primary-90: color-mix(in srgb, var(--primary) 85%, black);
-  --amplify-colors-brand-primary-100: color-mix(in srgb, var(--primary) 70%, black);
+  --amplify-colors-brand-primary-90: var(--brand-dark);
+  --amplify-colors-brand-primary-100: var(--brand-dark);
   --amplify-colors-background-primary: var(--card);
   --amplify-colors-font-primary: var(--foreground);
-  --amplify-colors-border-primary: var(--border);
+  --amplify-colors-font-secondary: var(--muted-foreground);
+  --amplify-colors-font-interactive: var(--primary);
+  --amplify-colors-border-primary: var(--input);
   --amplify-components-authenticator-router-border-color: var(--border);
-  --amplify-components-authenticator-router-box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --amplify-components-authenticator-router-border-width: 1px;
+  --amplify-components-authenticator-router-box-shadow: none;
+  --amplify-components-authenticator-max-width: 420px;
+  --amplify-components-authenticator-form-padding: 2rem;
+  --amplify-components-button-primary-background-color: var(--primary);
+  --amplify-components-button-primary-hover-background-color: var(--brand-dark);
+  --amplify-components-button-link-color: var(--primary);
+  --amplify-components-fieldcontrol-focus-border-color: var(--primary);
+  --amplify-components-fieldcontrol-border-color: var(--input);
+  --amplify-components-field-label-color: var(--foreground);
   --amplify-radii-small: var(--radius-sm);
   --amplify-radii-medium: var(--radius-md);
+  --amplify-radii-large: var(--radius-lg);
   --amplify-fonts-default-variable: var(--font-sans);
   --amplify-fonts-default-static: var(--font-sans);
   min-height: 100vh;
   background: var(--background);
   align-items: flex-start;
+  padding-top: 2rem;
 }
+.acorn-auth [data-amplify-router] {
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.acorn-auth .amplify-label { font-size: 13px; font-weight: 500; }
+.acorn-auth .amplify-button--primary { font-weight: 600; min-height: 44px; }
+.acorn-auth .amplify-input { min-height: 44px; font-size: 14px; }
 
 @keyframes fadeSlideUp {
   from { opacity: 0; transform: translateY(8px); }

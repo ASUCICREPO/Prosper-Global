@@ -1,85 +1,110 @@
 'use client';
 
 /**
- * RecordingJourney — follows one recording: upload → AI processing → included in
- * the program report. Shows the redacted transcript once available.
+ * RecordingJourney (/recordings/[id]) — Figma "06 File report" / "07 File transcript":
+ * how the file was analyzed (4 steps), Report and Transcript (anonymized) tabs,
+ * and a File details sidebar. While processing, the steps update live.
  */
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, Clock, Eye, FolderOpen, Loader2, SearchX, UploadCloud, X } from 'lucide-react';
-import ProcessSteps, { type PhaseState } from '@/components/process/process-steps';
-import { RecordingStatusBadge, recordingProgress } from '@/components/recordings/recording-status';
+import { Check, Clock, Download, Eye, Loader2, SearchX, UploadCloud, X } from 'lucide-react';
+import { Breadcrumbs } from '@/components/layout/page-header';
+import FileReport, { fileReportHtml } from '@/components/recordings/file-report';
+import { RecordingStatusBadge } from '@/components/recordings/recording-status';
 import RedactedTranscript from '@/components/recordings/redacted-transcript';
 import { latestPerScope, reportHref } from '@/components/reports/report-versions-table';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Progress } from '@/components/ui/progress';
+import { Segmented } from '@/components/ui/segmented';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useRecording } from '@/hooks/use-programs';
+import { useProgram, useRecording, useRecordingAnalysis } from '@/hooks/use-programs';
 import { useProgramReports } from '@/hooks/use-reports';
-import { PIPELINE_STAGES, isDone, isProcessed, isTerminal, languageLabel, stageCopy } from '@/lib/constants/pipeline';
-import { cn, formatDateTime, formatElapsed } from '@/lib/utils';
-import type { PipelineStage, Recording } from '@/types';
+import { FILE_STEPS, isDone, isProcessed, languageLabel, stageCopy } from '@/lib/constants/pipeline';
+import { cn, formatDay, formatShortDateTime } from '@/lib/utils';
+import type { PipelineStage, Recording, RecordingAnalysis } from '@/types';
 
-function normaliseStages(recording?: Recording): PipelineStage[] {
-  const byName = new Map((recording?.stages ?? []).map((s) => [s.name, s]));
-  return PIPELINE_STAGES.map((name) => byName.get(name) ?? { name, status: 'pending' as const });
+type Tab = 'report' | 'transcript';
+
+function stepDetail(stage: string, recording: Recording, analysis?: RecordingAnalysis | null): string {
+  const lang = languageLabel(recording.language);
+  switch (stage) {
+    case 'Transcribe':
+      return lang ? `${lang} audio` : 'Language detected automatically';
+    case 'Translate':
+      return `${lang || 'Source language'} → English`;
+    case 'Redact': {
+      const total = analysis?.redaction.total;
+      return typeof total === 'number' ? `${total} identifier${total === 1 ? '' : 's'} removed` : 'Personal information removed';
+    }
+    default: {
+      const n = recording.needCount ?? analysis?.needs.length;
+      return typeof n === 'number' ? `${n} need${n === 1 ? '' : 's'} identified` : 'Needs identified';
+    }
+  }
 }
 
-const dotClass: Record<PipelineStage['status'], string> = {
-  complete: 'bg-success text-success-foreground',
-  'in-progress': 'bg-primary text-primary-foreground ring-4 ring-primary/20',
-  failed: 'bg-destructive text-destructive-foreground',
-  pending: 'bg-muted text-muted-foreground',
+const stepIcon: Record<PipelineStage['status'], { Icon: typeof Check; className: string }> = {
+  complete: { Icon: Check, className: 'bg-primary text-primary-foreground' },
+  'in-progress': { Icon: Loader2, className: 'bg-info-soft text-info [&>svg]:animate-spin' },
+  failed: { Icon: X, className: 'bg-destructive text-destructive-foreground' },
+  pending: { Icon: Clock, className: 'bg-muted text-muted-foreground' },
 };
 
-function StageRow({ stage, isLast }: { stage: PipelineStage; isLast: boolean }) {
-  const copy = stageCopy(stage.name);
-  const Icon = { complete: Check, 'in-progress': Loader2, failed: X, pending: Clock }[stage.status];
-  const subtitle = {
-    complete: copy?.done ?? 'Done',
-    'in-progress': copy?.running ?? 'Working…',
-    failed: 'This step failed',
-    pending: 'Waiting',
-  }[stage.status];
+function AnalyzedSteps({ recording, analysis }: { recording: Recording; analysis?: RecordingAnalysis | null }) {
+  const byName = new Map(recording.stages.map((s) => [s.name, s.status]));
   return (
-    <li className="relative flex gap-4 pb-5 last:pb-0" data-testid={`journey-stage-${stage.name.toLowerCase()}`}>
-      {!isLast && (
-        <span
-          className={cn('absolute top-8 left-[15px] h-[calc(100%-2rem)] w-0.5', stage.status === 'complete' ? 'bg-success/50' : 'bg-border')}
-          aria-hidden="true"
-        />
-      )}
-      <span className={cn('relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full', dotClass[stage.status])} aria-hidden="true">
-        <Icon className={cn('size-4', stage.status === 'in-progress' && 'animate-spin')} />
-      </span>
-      <div className="pt-1">
-        <p className={cn('text-sm font-medium', stage.status === 'pending' && 'text-muted-foreground')}>{copy?.title ?? stage.name}</p>
-        <p
-          className={cn(
-            'text-xs',
-            stage.status === 'failed' ? 'text-destructive' : stage.status === 'in-progress' ? 'text-primary' : 'text-muted-foreground',
-          )}
-        >
-          {subtitle}
-        </p>
-      </div>
-    </li>
+    <section aria-label="How this file was analyzed" className="mb-6 rounded-lg border bg-card p-4">
+      <h2 className="mb-3 text-sm font-semibold">How this file was analyzed</h2>
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {FILE_STEPS.map((step) => {
+          const status = byName.get(step.stage) ?? 'pending';
+          const { Icon, className } = stepIcon[status];
+          const copy = stageCopy(step.stage);
+          return (
+            <li key={step.stage} className="flex items-center gap-3 rounded-md bg-subtle px-3 py-3" data-testid={`file-step-${step.stage.toLowerCase()}`}>
+              <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-full', className)}>
+                <Icon className="size-4" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold">{step.title}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {status === 'complete'
+                    ? stepDetail(step.stage, recording, analysis)
+                    : status === 'in-progress'
+                      ? copy?.running
+                      : status === 'failed'
+                        ? 'This step failed'
+                        : 'Waiting'}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
-function LatestReportButton({ programId }: { programId: string }) {
+function DetailRow({ label, value }: { label: string; value?: string }) {
+  return (
+    <div className="flex items-start justify-between gap-3 py-1.5 text-[13px]">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-right break-words">{value || '—'}</dd>
+    </div>
+  );
+}
+
+function LatestReportLink({ programId }: { programId: string }) {
   const { reports } = useProgramReports(programId);
   const latestIds = latestPerScope(reports);
   const latest = reports.find((r) => r.scope === 'program' && latestIds.has(r.id));
   if (!latest) return null;
   return (
-    <Button asChild data-testid="journey-view-report">
+    <Button variant="outline" className="w-full" asChild data-testid="journey-view-report">
       <Link href={reportHref(latest)}>
-        <Eye /> View program report (v{latest.version})
+        <Eye /> Summary report v{latest.version}
       </Link>
     </Button>
   );
@@ -87,18 +112,14 @@ function LatestReportButton({ programId }: { programId: string }) {
 
 export default function RecordingJourney({ recordingId }: { recordingId: string }) {
   const { data: recording, isLoading, error, notFound } = useRecording(recordingId);
-  const [, forceTick] = useState(0);
-
-  const status = recording?.status;
-  const done = isDone(status);
-  const failed = status === 'failed';
-  const running = !!recording && !isTerminal(status);
-
+  const processed = isProcessed(recording?.status);
+  const { data: analysis } = useRecordingAnalysis(recordingId, processed);
+  const { data: program } = useProgram(recording?.programId ?? '');
+  const [tab, setTab] = useState<Tab>('report');
+  // Deep link: /recordings/<id>#transcript opens the transcript tab
   useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => forceTick((n) => n + 1), 1_000);
-    return () => clearInterval(timer);
-  }, [running]);
+    if (window.location.hash === '#transcript') setTab('transcript');
+  }, []);
 
   if (notFound) {
     return (
@@ -116,10 +137,10 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
 
   if (isLoading || !recording) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4">
-        <Skeleton className="h-16" />
-        <Skeleton className="h-32" />
-        <Skeleton className="h-72" />
+      <div className="space-y-4">
+        <Skeleton className="h-24 w-96" />
+        <Skeleton className="h-28" />
+        <Skeleton className="h-96" />
         {error && (
           <Alert variant="warning">
             <AlertDescription>{error}</AlertDescription>
@@ -129,86 +150,50 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
     );
   }
 
-  const stages = normaliseStages(recording);
-  const percent = Math.round(recordingProgress(recording));
-  const current = stageCopy(stages.find((s) => s.status === 'in-progress')?.name);
-  const failedStage = stageCopy(stages.find((s) => s.status === 'failed')?.name);
-  const finishedAt = done ? recording.reportedAt : failed ? recording.failedAt : undefined;
+  const failed = recording.status === 'failed';
   const programHref = recording.programId ? `/programs/${encodeURIComponent(recording.programId)}` : '/programs';
+  const programName = program?.name ?? 'Program';
 
-  const phases: Record<'upload' | 'processing' | 'report', PhaseState> = done
-    ? { upload: 'done', processing: 'done', report: 'done' }
-    : failed
-      ? { upload: 'done', processing: 'failed', report: 'upcoming' }
-      : isProcessed(status)
-        ? { upload: 'done', processing: 'done', report: 'current' }
-        : { upload: 'done', processing: 'current', report: 'upcoming' };
+  const downloadReport = () => {
+    if (!analysis) return;
+    const url = URL.createObjectURL(new Blob([fileReportHtml(recording.fileName, analysis, recording.location)], { type: 'text/html;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${recording.fileName.replace(/\.[^.]+$/, '') || 'recording'}-report.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  };
 
   return (
-    <div data-testid="recording-journey" className="mx-auto max-w-3xl animate-fade-slide-up">
-      <Link href={programHref} className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="size-4" /> Back to program
-      </Link>
+    <div data-testid="recording-journey" className="animate-fade-slide-up">
+      <Breadcrumbs
+        back={{ label: 'Back to all files', href: programHref }}
+        crumbs={[{ label: 'Programs', href: '/programs' }, { label: programName, href: programHref }, { label: recording.fileName }]}
+      />
 
-      <ProcessSteps {...phases} processingCaption={running ? `${percent}% · ${formatElapsed(recording.createdAt)}` : undefined} />
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="truncate font-mono text-[26px] leading-[1.3] font-medium" title={recording.fileName}>
+            {recording.fileName}
+          </h1>
+          <RecordingStatusBadge recording={recording} />
+        </div>
+        {processed && (
+          <Button variant="outline" onClick={downloadReport} disabled={!analysis?.available} data-testid="download-file-report-btn">
+            <Download /> Download report
+          </Button>
+        )}
+      </div>
 
-      <Card className="mb-4">
-        <CardContent>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="truncate text-lg font-semibold">{recording.fileName}</h2>
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                {[recording.location, languageLabel(recording.language), recording.interviewDate && `Interview ${recording.interviewDate}`]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground" data-testid="recording-audit">
-                Uploaded {formatDateTime(recording.createdAt)} by{' '}
-                <span className="font-medium text-foreground" title={recording.uploadedByEmail || undefined}>
-                  {recording.uploadedBy || 'unknown'}
-                </span>
-                {recording.uploadedByEmail && recording.uploadedByEmail !== recording.uploadedBy && <> ({recording.uploadedByEmail})</>}
-              </p>
-            </div>
-            <RecordingStatusBadge recording={recording} />
-          </div>
-          <div className="mt-4">
-            <div className="mb-1 flex justify-between text-xs text-muted-foreground">
-              <span>{done ? 'All steps complete' : failed ? `Stopped at ${failedStage?.title ?? 'a step'}` : (current?.running ?? 'Starting…')}</span>
-              <span>
-                {formatElapsed(recording.createdAt, finishedAt)}
-                {done && ' total'}
-              </span>
-            </div>
-            <Progress value={percent} tone={failed ? 'destructive' : done ? 'success' : 'default'} label="Processing progress" />
-          </div>
-        </CardContent>
-      </Card>
-
-      {done && recording.programId && (
-        <Alert variant="success" className="mb-4 flex-wrap items-center justify-between" data-testid="journey-report-ready">
-          <div>
-            <AlertTitle>Included in the program report</AlertTitle>
-            <AlertDescription>This recording is part of the consolidated report for its program.</AlertDescription>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <LatestReportButton programId={recording.programId} />
-            <Button variant="outline" asChild>
-              <Link href={programHref}>
-                <FolderOpen /> Open program
-              </Link>
-            </Button>
-          </div>
-        </Alert>
-      )}
+      <AnalyzedSteps recording={recording} analysis={analysis} />
 
       {failed && (
-        <Alert variant="destructive" className="mb-4 flex-col" data-testid="journey-failed">
-          <AlertTitle>Processing stopped at {failedStage?.title.toLowerCase() ?? 'a step'}</AlertTitle>
+        <Alert variant="destructive" className="mb-5 flex-col" data-testid="journey-failed">
+          <AlertTitle>Processing stopped</AlertTitle>
           <AlertDescription>
             {recording.failureReason && <>Reason: {recording.failureReason}. </>}
-            Try uploading the audio again. If it keeps failing, share this recording ID with your administrator:
-            <span className="mt-1 block font-mono text-xs">{recording.id}</span>
+            Try uploading the audio again. If it keeps failing, share this recording ID with your administrator:{' '}
+            <span className="font-mono text-xs">{recording.id}</span>
           </AlertDescription>
           <Button variant="destructive" size="sm" className="mt-2 self-start" asChild>
             <Link href={`/upload?programId=${encodeURIComponent(recording.programId)}`}>
@@ -218,33 +203,66 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
         </Alert>
       )}
 
-      {running && (
-        <Alert variant="info" className="mb-4">
-          <Clock />
-          <AlertDescription>
-            Processing takes a few minutes, longer for long recordings. You can leave this page — the recording stays in its{' '}
-            <Link href={programHref} className="font-medium text-primary underline">
-              program
-            </Link>
-            .
-          </AlertDescription>
-        </Alert>
-      )}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section className="overflow-hidden rounded-lg border bg-card">
+          <div className="border-b border-divider px-3 py-2.5">
+            <Segmented<Tab>
+              label="File views"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'report', label: 'Report' },
+                { value: 'transcript', label: 'Transcript (anonymized)' },
+              ]}
+            />
+          </div>
+          <div className="px-6 pt-6 pb-8 sm:px-8">
+            {!processed ? (
+              <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+                {failed ? (
+                  'No report — processing stopped before analysis.'
+                ) : (
+                  <>
+                    <Loader2 className="size-4 animate-spin" /> The report and anonymized transcript appear when analysis finishes. You can leave
+                    this page.
+                  </>
+                )}
+              </p>
+            ) : tab === 'report' ? (
+              analysis ? (
+                analysis.available ? (
+                  <FileReport analysis={analysis} location={recording.location} />
+                ) : (
+                  <p className="text-sm text-muted-foreground">The analysis for this file is no longer available (working files are kept for 90 days).</p>
+                )
+              ) : (
+                <Skeleton className="h-64" />
+              )
+            ) : (
+              <RedactedTranscript recordingId={recording.id} analysis={analysis} />
+            )}
+          </div>
+        </section>
 
-      <Card className="mb-4">
-        <CardHeader>
-          <CardTitle className="text-sm">What&apos;s happening</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ol>
-            {stages.map((stage, i) => (
-              <StageRow key={stage.name} stage={stage} isLast={i === stages.length - 1} />
-            ))}
-          </ol>
-        </CardContent>
-      </Card>
-
-      {isProcessed(status) && <RedactedTranscript recordingId={recording.id} fileName={recording.fileName} />}
+        <aside className="space-y-4">
+          <section className="rounded-lg border bg-card p-5" aria-label="File details">
+            <h2 className="mb-2 text-base font-semibold">File details</h2>
+            <dl data-testid="recording-audit">
+              <DetailRow label="Program" value={programName} />
+              <DetailRow label="Location" value={recording.location} />
+              <DetailRow label="Language" value={recording.language ? `${languageLabel(recording.language)} → English` : 'Auto-detected'} />
+              <DetailRow label="Interview date" value={recording.interviewDate ? formatDay(recording.interviewDate) : undefined} />
+              <DetailRow label="Uploaded by" value={recording.uploadedBy} />
+              <DetailRow label="Uploaded" value={formatShortDateTime(recording.createdAt)} />
+              {recording.notes && <DetailRow label="Notes" value={recording.notes} />}
+            </dl>
+          </section>
+          {isDone(recording.status) && recording.programId && <LatestReportLink programId={recording.programId} />}
+          <Button variant="outline" className="w-full" asChild>
+            <Link href={programHref}>Back to all files</Link>
+          </Button>
+        </aside>
+      </div>
     </div>
   );
 }

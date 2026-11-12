@@ -18,10 +18,10 @@ function EmptyState({
   return (
     <div
       data-slot="empty-state"
-      className={cn('flex flex-col items-center rounded-lg border border-dashed bg-card px-6 py-12 text-center', className)}
+      className={cn('flex flex-col items-center rounded-lg border bg-card px-6 py-12 text-center', className)}
     >
-      <span className="mb-4 flex size-12 items-center justify-center rounded-full bg-muted">
-        <Icon className="size-6 text-muted-foreground" aria-hidden="true" />
+      <span className="mb-4 flex size-12 items-center justify-center rounded-full bg-brand-soft">
+        <Icon className="size-6 text-primary" aria-hidden="true" />
       </span>
       <p className="font-medium text-foreground">{title}</p>
       {description && <p className="mt-1 max-w-sm text-sm text-muted-foreground">{description}</p>}
