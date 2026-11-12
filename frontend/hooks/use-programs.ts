@@ -5,14 +5,15 @@
  * - usePrograms()        — all programs
  * - useProgram(id)       — one program + recordings; polls while any recording is processing
  * - useRecording(id)     — one recording; polls until it is reported or failed
+ * - useRecordingAnalysis(id, ready) — per-file analysis once the recording is processed
  */
 
 import { useCallback } from 'react';
 import { usePolling } from '@/hooks/use-polling';
 import { POLL_INTERVAL_MS, isTerminal } from '@/lib/constants/pipeline';
 import { getProgram, listPrograms } from '@/lib/services/programs';
-import { getRecording } from '@/lib/services/recordings';
-import type { Program, ProgramDetail, Recording } from '@/types';
+import { getAnalysis, getRecording } from '@/lib/services/recordings';
+import type { Program, ProgramDetail, Recording, RecordingAnalysis } from '@/types';
 
 export function usePrograms() {
   return usePolling<Program[]>('programs', listPrograms, {
@@ -34,5 +35,13 @@ export function useRecording(recordingId: string) {
   return usePolling<Recording>(recordingId || null, load, {
     intervalMs: POLL_INTERVAL_MS.detail,
     shouldPoll: (recording) => !isTerminal(recording.status),
+  });
+}
+
+export function useRecordingAnalysis(recordingId: string, ready: boolean) {
+  const load = useCallback(() => getAnalysis(recordingId), [recordingId]);
+  return usePolling<RecordingAnalysis>(ready && recordingId ? `analysis:${recordingId}` : null, load, {
+    intervalMs: POLL_INTERVAL_MS.detail,
+    shouldPoll: () => false,
   });
 }

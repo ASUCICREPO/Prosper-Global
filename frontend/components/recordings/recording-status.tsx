@@ -1,14 +1,15 @@
 'use client';
 
 /**
- * Recording status indicators shared by the program and recording pages.
+ * Recording status indicators shared by the program and recording pages:
+ * Figma "Pill" (status) and "Pipeline dots" (Transcribe · Translate · Anonymize · Report).
  */
 
-import { Check, Loader2, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { isDone, isProcessed, stageCopy } from '@/lib/constants/pipeline';
-import type { Recording } from '@/types';
+import { FILE_STEPS, isDone, isProcessed, stageCopy } from '@/lib/constants/pipeline';
+import { cn } from '@/lib/utils';
+import type { PipelineStage, Recording } from '@/types';
 
 export function recordingProgress(recording: Recording): number {
   if (isDone(recording.status)) return 100;
@@ -16,36 +17,52 @@ export function recordingProgress(recording: Recording): number {
   return stages.length ? (stages.filter((s) => s.status === 'complete').length / stages.length) * 100 : 0;
 }
 
+/** Processed but no needs found — Figma "Little detail". */
+export function hasLittleDetail(recording: Recording): boolean {
+  return isProcessed(recording.status) && recording.needCount === 0;
+}
+
 export function recordingStatusText(recording: Recording): string {
   if (recording.status === 'failed') {
     const failed = stageCopy(recording.stages.find((s) => s.status === 'failed')?.name);
-    return `Failed at ${failed?.short.toLowerCase() ?? 'a step'}`;
+    return `Failed at ${failed?.title.toLowerCase() ?? 'a step'}`;
   }
-  if (isDone(recording.status)) return 'In program report';
-  if (isProcessed(recording.status)) return 'Updating report…';
+  if (hasLittleDetail(recording)) return 'Little detail · view';
+  if (isProcessed(recording.status)) return 'View report';
   const current = stageCopy(recording.stages.find((s) => s.status === 'in-progress')?.name);
   return `${current?.short ?? 'Processing'}…`;
 }
 
-export function RecordingStatusBadge({ recording }: { recording: Recording }) {
-  const failed = recording.status === 'failed';
-  const done = isDone(recording.status);
+export function RecordingStatusBadge({ recording, className }: { recording: Recording; className?: string }) {
+  const variant =
+    recording.status === 'failed' ? 'destructive' : hasLittleDetail(recording) ? 'warning' : isProcessed(recording.status) ? 'success' : 'default';
   return (
-    <Badge variant={done ? 'success' : failed ? 'destructive' : 'default'}>
-      {done ? <Check /> : failed ? <X /> : <Loader2 className="animate-spin" />}
+    <Badge variant={variant} className={className}>
       {recordingStatusText(recording)}
     </Badge>
   );
 }
 
-export function RecordingProgressBar({ recording, className }: { recording: Recording; className?: string }) {
-  const failed = recording.status === 'failed';
+const dotTone: Record<PipelineStage['status'], string> = {
+  complete: 'bg-primary',
+  'in-progress': 'bg-[#9fb6ae] animate-pulse',
+  failed: 'bg-destructive',
+  pending: 'bg-track',
+};
+
+/** Four 28×6 dots: Transcribe · Translate · Anonymize · Report. */
+export function PipelineDots({ recording, className }: { recording: Recording; className?: string }) {
+  const byName = new Map((recording.stages ?? []).map((s) => [s.name, s.status]));
   return (
-    <Progress
-      value={recordingProgress(recording)}
-      tone={failed ? 'destructive' : isDone(recording.status) ? 'success' : 'default'}
-      className={className}
-      label={`${recording.fileName} progress`}
-    />
+    <div className={cn('flex gap-1', className)} role="img" aria-label={recordingStatusText(recording)}>
+      {FILE_STEPS.map((step) => {
+        const status = byName.get(step.stage) ?? 'pending';
+        return <span key={step.stage} title={`${step.title}: ${status}`} className={cn('h-1.5 w-7 rounded-full', dotTone[status])} />;
+      })}
+    </div>
   );
+}
+
+export function RecordingProgressBar({ recording, className }: { recording: Recording; className?: string }) {
+  return <Progress value={recordingProgress(recording)} tone={recording.status === 'failed' ? 'destructive' : 'default'} className={className} label={`${recording.fileName} progress`} />;
 }

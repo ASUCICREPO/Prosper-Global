@@ -9,15 +9,13 @@
  */
 
 import { useMemo, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowLeft, Download, ExternalLink, Printer, Zap } from 'lucide-react';
+import { Download, ExternalLink, Printer, Zap } from 'lucide-react';
+import { Breadcrumbs } from '@/components/layout/page-header';
 import { latestPerScope, reportHref } from '@/components/reports/report-versions-table';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useProgramReports, useReportHtml } from '@/hooks/use-reports';
@@ -36,20 +34,23 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
   // Other versions with the same scope, newest first
   const siblings = report ? reports.filter((r) => r.scopeKey === report.scopeKey) : [];
 
-  const back = (
-    <Button variant="outline" asChild data-testid="back-btn">
-      <Link href={`/programs/${encodeURIComponent(programId)}`}>
-        <ArrowLeft /> Back to program
-      </Link>
-    </Button>
+  const programHref = `/programs/${encodeURIComponent(programId)}`;
+  const crumbs = (
+    <Breadcrumbs
+      back={{ label: 'Back to program', href: programHref }}
+      crumbs={[
+        { label: 'Programs', href: '/programs' },
+        { label: report?.programName || 'Program', href: programHref },
+        { label: 'Summary report' },
+      ]}
+    />
   );
 
   if (isLoading) {
     return (
       <div className="space-y-4" data-testid="report-viewer">
-        <Skeleton className="h-10 w-48" />
-        <Skeleton className="h-20" />
-        <Skeleton className="h-[600px]" />
+        <Skeleton className="h-16 w-72" />
+        <Skeleton className="h-[600px] rounded-lg" />
       </div>
     );
   }
@@ -57,7 +58,7 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
   if (error || !html) {
     return (
       <div className="space-y-4" data-testid="report-viewer">
-        {back}
+        {crumbs}
         <Alert variant="destructive">
           <AlertDescription>{error ?? 'Report not found.'}</AlertDescription>
         </Alert>
@@ -66,51 +67,52 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
   }
 
   return (
-    <div data-testid="report-viewer" className="animate-fade-slide-up">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        {back}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => openReport(html)} data-testid="open-report-btn">
-            <ExternalLink /> Full screen
-          </Button>
-          <Button variant="outline" onClick={() => openReport(html, { print: true })} data-testid="download-pdf-btn">
-            <Printer /> Save as PDF
-          </Button>
-          <Button
-            disabled={!report}
-            onClick={() => report && downloadReport(report, html).catch((err) => toast.error('Download failed', { description: errorMessage(err) }))}
-            data-testid="download-report-btn"
-          >
-            <Download /> Download
-          </Button>
-        </div>
-      </div>
+    <div data-testid="report-viewer" className="mx-auto max-w-[836px] animate-fade-slide-up">
+      {crumbs}
 
-      {report && (
-        <Card className="mb-4">
-          <CardContent className="flex flex-wrap items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="truncate text-sm text-muted-foreground">{report.programName}</p>
-              <h2 className="flex items-center gap-2 text-lg font-semibold">
-                {reportLabel(report)}
-                {latestIds.has(report.id) ? <Badge variant="success">Latest</Badge> : <Badge variant="muted">Older version</Badge>}
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                Generated {formatDateTime(report.generatedAt, 'long')} ·{' '}
-                {report.trigger === 'auto' ? (
-                  <span className="inline-flex items-center gap-1">
-                    <Zap className="size-3" /> automatically
-                    {report.batch && ` after an upload of ${report.batch.recordingCount}`}
-                  </span>
-                ) : (
-                  `by ${report.generatedBy || 'unknown'}`
-                )}{' '}
-                · {report.recordingCount} recordings · {report.totalNeeds} needs
-              </p>
+      <article className="overflow-hidden rounded-lg border bg-card">
+        <header className="px-6 pt-10 pb-6 sm:px-12">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="text-xs font-semibold tracking-[0.04em] text-primary uppercase">
+              Summary report · v{report?.version ?? '–'}
+              {report && (latestIds.has(report.id) ? ' · Latest' : ' · Older version')}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => openReport(html)} data-testid="open-report-btn">
+                <ExternalLink /> Full screen
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => openReport(html, { print: true })} data-testid="download-pdf-btn">
+                <Printer /> Save as PDF
+              </Button>
+              <Button
+                size="sm"
+                disabled={!report}
+                onClick={() => report && downloadReport(report, html).catch((err) => toast.error('Download failed', { description: errorMessage(err) }))}
+                data-testid="download-report-btn"
+              >
+                <Download /> Download
+              </Button>
             </div>
-            {siblings.length > 1 && (
+          </div>
+          <h1 className="mt-3 font-serif text-[32px] leading-[1.25] font-semibold">{report?.programName ?? 'Summary report'}</h1>
+          {report && (
+            <p className="mt-3 text-sm text-muted-foreground">
+              {report.scopeLabel} · {report.recordingCount} audio file{report.recordingCount === 1 ? '' : 's'} · generated{' '}
+              {formatDateTime(report.generatedAt, 'long')}{' '}
+              {report.trigger === 'auto' ? (
+                <span className="inline-flex items-center gap-1">
+                  · <Zap className="size-3" aria-hidden="true" /> automatically{report.batch && ` after an upload of ${report.batch.recordingCount}`}
+                </span>
+              ) : (
+                `· by ${report.generatedBy || 'unknown'}`
+              )}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-sm bg-subtle px-3 py-2.5">
+            <p className="text-[13px] text-muted-foreground">Report format is a placeholder until Prosper Global shares the written report they want.</p>
+            {siblings.length > 1 && report && (
               <div className="flex items-center gap-2">
-                <label htmlFor="version-switch" className="text-sm text-muted-foreground">
+                <label htmlFor="version-switch" className="text-[13px] text-muted-foreground">
                   Version
                 </label>
                 <Select
@@ -120,7 +122,7 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
                     const target = siblings.find((r) => r.id === e.target.value);
                     if (target) router.push(reportHref(target));
                   }}
-                  className="h-9 w-56"
+                  className="h-9 w-52"
                 >
                   {siblings.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -130,24 +132,21 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
                 </Select>
               </div>
             )}
-          </CardContent>
-        </Card>
-      )}
-
-      <Card className="overflow-hidden">
+          </div>
+        </header>
         <iframe
           data-testid="report-iframe"
           srcDoc={html}
           sandbox="allow-same-origin"
           title={report ? `${report.programName} ${reportLabel(report)}` : 'Report'}
-          className="w-full bg-white"
+          className="w-full border-t border-divider bg-white"
           style={{ height: iframeHeight }}
           onLoad={(e) => {
             const doc = e.currentTarget.contentDocument;
             if (doc?.documentElement) setIframeHeight(Math.max(600, doc.documentElement.scrollHeight + 16));
           }}
         />
-      </Card>
+      </article>
     </div>
   );
 }

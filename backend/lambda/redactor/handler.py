@@ -345,7 +345,13 @@ def lambda_handler(event, context):
             log_info('Low-confidence PII detected, flagged for review', assessmentId=assessment_id, reviewKey=review_key)
 
         if ASSESSMENTS_TABLE:
-            set_assessment_status(dynamodb.Table(ASSESSMENTS_TABLE), assessment_id, 'redacted')
+            # Counts per check (before merging overlaps) and the final number of identifiers
+            # removed — shown on the recording page so reviewers can see what was anonymized.
+            set_assessment_status(
+                dynamodb.Table(ASSESSMENTS_TABLE), assessment_id, 'redacted',
+                redactionCounts={name: len(spans) for name, spans in detections.items()},
+                piiCount=len(merged_spans),
+            )
 
         log_info('Redaction complete', assessmentId=assessment_id, redactedS3Key=redacted_key,
                  piiCount=len(merged_spans), flaggedForReview=flagged_for_review)

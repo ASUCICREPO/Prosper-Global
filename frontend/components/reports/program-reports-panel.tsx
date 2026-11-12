@@ -101,7 +101,7 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
             )}
           </div>
           {latestAllReport ? (
-            <div className="rounded-lg border bg-muted/40 p-4 sm:w-72">
+            <div className="rounded-md border border-divider bg-subtle p-4 sm:w-72">
               <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Latest version</p>
               <p className="mt-1 font-semibold">v{latestAllReport.version}</p>
               <p className="text-xs text-muted-foreground">
@@ -236,7 +236,7 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
             </p>
           </fieldset>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-divider bg-subtle px-4 py-3">
             <p className="text-sm" data-testid="report-filter-preview">
               <span className="font-semibold">{matching.length}</span> of {processed.length} processed recording
               {processed.length === 1 ? '' : 's'} match

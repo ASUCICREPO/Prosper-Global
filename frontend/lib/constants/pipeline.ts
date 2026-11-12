@@ -24,12 +24,27 @@ export type PipelineStageName = (typeof PIPELINE_STAGES)[number];
 /** Plain-language copy for each stage. */
 export const STAGE_COPY: Record<PipelineStageName, { title: string; short: string; running: string; done: string }> = {
   Upload: { title: 'Audio received', short: 'Receiving audio', running: 'Receiving audio…', done: 'Audio uploaded securely' },
-  Transcribe: { title: 'Transcription', short: 'Transcribing', running: 'Converting speech to text…', done: 'Speech converted to text' },
-  Translate: { title: 'Translation', short: 'Translating', running: 'Translating to English…', done: 'Translated to English' },
-  Redact: { title: 'Privacy protection', short: 'Removing personal info', running: 'Removing personal information…', done: 'Personal information removed' },
-  Extract: { title: 'Needs analysis', short: 'Analysing needs', running: 'Identifying needs and urgent issues…', done: 'Needs and urgent issues identified' },
-  Report: { title: 'Program report', short: 'Updating report', running: 'Adding to the program report…', done: 'Included in the program report' },
+  Transcribe: { title: 'Transcribe', short: 'Transcribing', running: 'Converting speech to text…', done: 'Speech converted to text' },
+  Translate: { title: 'Translate', short: 'Translating', running: 'Translating to English…', done: 'Translated to English' },
+  Redact: { title: 'Anonymize', short: 'Anonymizing', running: 'Removing personal information…', done: 'Personal information removed' },
+  Extract: { title: 'Report', short: 'Analysing', running: 'Identifying needs and urgent issues…', done: 'Needs identified' },
+  Report: { title: 'Summary report', short: 'Waiting for upload', running: 'Waiting for the rest of the upload…', done: 'In the summary report' },
 };
+
+/**
+ * The five steps shown on the program page (Figma "Pipeline" step cards) and the
+ * four per-file dots, mapped onto the backend stages.
+ */
+export const DESIGN_STEPS = [
+  { stage: 'Transcribe', title: 'Transcribe', tool: 'Amazon Transcribe · Whisper fallback' },
+  { stage: 'Translate', title: 'Translate', tool: 'Translated to English' },
+  { stage: 'Redact', title: 'Anonymize', tool: 'Comprehend · rules · Claude checks' },
+  { stage: 'Extract', title: 'Report', tool: 'One report per file' },
+  { stage: 'Report', title: 'Summary report', tool: 'Across files · one version per upload' },
+] as const satisfies readonly { stage: PipelineStageName; title: string; tool: string }[];
+
+/** Per-file steps (Figma "Pipeline dots"): Transcribe · Translate · Anonymize · Report. */
+export const FILE_STEPS = DESIGN_STEPS.slice(0, 4);
 
 export function stageCopy(name?: string) {
   return name && name in STAGE_COPY ? STAGE_COPY[name as PipelineStageName] : undefined;

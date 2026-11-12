@@ -111,7 +111,7 @@ export function Combobox({ id, value, onValueChange, options, createLabel, empty
         onFocus={openList}
         onClick={() => !open && openList()}
         onKeyDown={onKeyDown}
-        className={cn(fieldClassName, 'h-10 pr-9', className)}
+        className={cn(fieldClassName, 'h-11 pr-9', className)}
         {...props}
       />
       <button

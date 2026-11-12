@@ -134,10 +134,11 @@ export class AcornApiStack extends Stack {
       actions: ['dynamodb:GetItem', 'dynamodb:Query'],
       resources: [assessmentsTableArn, recordingsByProgramIndexArn],
     }));
-    // Redacted transcripts only (clean/) — never raw audio or un-redacted text
+    // Redacted transcripts (clean/) and the per-recording analysis built from them
+    // (work/<id>/extracted.json) — never raw audio or other un-redacted work/ files
     programManagerFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject'],
-      resources: [`${bucketArn}/clean/*`],
+      resources: [`${bucketArn}/clean/*`, `${bucketArn}/work/*/extracted.json`],
     }));
 
     // =========================================================================
@@ -480,7 +481,7 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(programManagerFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 clean/* prefix wildcard required to read per-recording redacted transcripts (keys include the recording id)',
+      reason: 'S3 clean/* and work/*/extracted.json wildcards required to read per-recording redacted transcripts and analysis (keys include the recording id)',
     }], true);
 
     // API Gateway suppressions

@@ -103,19 +103,19 @@ export default function ReportVersionsTable({
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b bg-muted/50 text-left text-muted-foreground">
-                {showProgram && <th className="px-4 py-3 font-medium">Program</th>}
-                <th className="px-4 py-3 font-medium">Scope</th>
-                <th className="px-4 py-3 font-medium">Version</th>
-                <th className="px-4 py-3 font-medium">Generated</th>
-                <th className="px-4 py-3 font-medium">Recordings</th>
-                <th className="px-4 py-3 font-medium">Needs</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
+              <tr className="border-b text-left text-xs tracking-[0.04em] text-muted-foreground uppercase">
+                {showProgram && <th className="px-4 py-3 font-semibold">Program</th>}
+                <th className="px-4 py-3 font-semibold">Scope</th>
+                <th className="px-4 py-3 font-semibold">Version</th>
+                <th className="px-4 py-3 font-semibold">Generated</th>
+                <th className="px-4 py-3 font-semibold">Recordings</th>
+                <th className="px-4 py-3 font-semibold">Needs</th>
+                <th className="px-4 py-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody>
               {reports.map((r) => (
-                <tr key={r.id} className="border-b last:border-b-0 hover:bg-muted/40" data-testid={`report-row-${r.id}`}>
+                <tr key={r.id} className="border-b border-muted last:border-b-0 hover:bg-subtle" data-testid={`report-row-${r.id}`}>
                   {showProgram && (
                     <td className="max-w-48 truncate px-4 py-3">
                       <Link href={`/programs/${r.programId}`} className="font-medium hover:text-primary">

@@ -50,3 +50,34 @@ export function formatElapsed(fromIso?: string, toIso?: string): string {
   if (m < 60) return `${m}m ${sec % 60}s`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
+
+/** Figma table format: "Oct 24, 10:42". */
+export function formatShortDateTime(iso?: string): string {
+  const d = toDate(iso);
+  if (!d) return '';
+  return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function parseDay(day?: string): Date | null {
+  return day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T00:00:00`) : null;
+}
+
+/** "24 Oct 2026" from YYYY-MM-DD. */
+export function formatDay(day?: string): string {
+  const d = parseDay(day);
+  return d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : day ?? '';
+}
+
+/** Figma date range: "1–24 Oct 2026", "29 Sep – 17 Oct 2026", "8 Sep 2026". */
+export function formatDayRange(from?: string, to?: string): string {
+  const a = parseDay(from);
+  const b = parseDay(to);
+  if (!a && !b) return '';
+  if (!a || !b || from === to) return formatDay(from || to);
+  const sameYear = a.getFullYear() === b.getFullYear();
+  if (sameYear && a.getMonth() === b.getMonth()) {
+    return `${a.getDate()}–${b.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  }
+  const left = a.toLocaleDateString('en-GB', sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${left} – ${formatDay(to)}`;
+}
