@@ -4,7 +4,7 @@
  * AuthProvider — Cognito sign-in gate for the whole app.
  *
  * Decision: Amplify <Authenticator> with sign-up hidden | accounts are created by an
- *   admin (backend/scripts/add-user.ps1); invitees sign in with the emailed temporary
+ *   admin (Cognito console); invitees sign in with the emailed temporary
  *   password and the Authenticator then asks them to choose a new one. The API's
  *   Cognito authorizer attributes uploads to the signed-in user.
  */

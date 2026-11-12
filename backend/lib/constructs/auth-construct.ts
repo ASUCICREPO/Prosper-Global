@@ -24,7 +24,7 @@ export class AuthConstruct extends Construct {
     // Decision: Admin-created accounts only (no self sign-up) | ACoRN handles sensitive
     //   humanitarian interview data, so only team members an admin invites can sign in and
     //   upload. Cognito emails each invitee a temporary password, which they must change on
-    //   first sign-in. Add users with backend/scripts/add-user.ps1 (or the Cognito console).
+    //   first sign-in. Add users in the Cognito console.
     this.userPool = new cognito.UserPool(this, 'UserPool', {
       selfSignUpEnabled: false,
       signInAliases: { email: true },
