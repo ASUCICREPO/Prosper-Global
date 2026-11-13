@@ -25,19 +25,41 @@ export async function listAllReports(filters: { programId?: string } = {}): Prom
   return data.reports ?? [];
 }
 
+/** Longest "Focus on…" text the backend accepts. */
+export const MAX_FOCUS_LENGTH = 500;
+
 /**
- * Generate a new report version (attributed to the signed-in user). No filters = All:
- * every processed recording in the program.
+ * Start a new report version (attributed to the signed-in user). No filters and no focus
+ * = All: every processed recording in the program. Returns at once with status
+ * 'generating'; Claude writes it in the background (usually 1–5 minutes).
+ * Not retried automatically: a lost reply must not create a second version.
  */
-export function generateReport(programId: string, filters: Partial<ReportFilters> = {}): Promise<ProgramReport> {
-  return apiClient.post<ProgramReport>(`/programs/${encodeURIComponent(programId)}/reports`, { ...EMPTY_FILTERS, ...filters });
+export function generateReport(programId: string, filters: Partial<ReportFilters> = {}, focus = ''): Promise<ProgramReport> {
+  return apiClient.post<ProgramReport>(`/programs/${encodeURIComponent(programId)}/reports`, {
+    ...EMPTY_FILTERS,
+    ...filters,
+    focus: focus.trim().slice(0, MAX_FOCUS_LENGTH),
+  });
+}
+
+/**
+ * Rebuild a failed version in place (same version number, recordings, filters and focus).
+ * Safe if pressed twice: the server lets only one retry start.
+ */
+export function retryReport(report: Pick<ProgramReport, 'programId' | 'id'>): Promise<ProgramReport> {
+  return apiClient.post<ProgramReport>(
+    `/programs/${encodeURIComponent(report.programId)}/reports/${encodeURIComponent(report.id)}/retry`,
+    {},
+  );
 }
 
 /** Tell the backend the upload batch is complete: it waits for this many recordings, then generates one report. */
 export function completeUploadBatch(programId: string, batchId: string, recordingCount: number): Promise<unknown> {
+  // Idempotent on the server (the first close wins), so retrying is safe
   return apiClient.post(
     `/programs/${encodeURIComponent(programId)}/batches/${encodeURIComponent(batchId)}/complete`,
     { recordingCount },
+    { retry: true },
   );
 }
 
@@ -45,13 +67,13 @@ export function getReportHtml(programId: string, reportId: string): Promise<stri
   return apiClient.getText(`/programs/${encodeURIComponent(programId)}/reports/${encodeURIComponent(reportId)}`);
 }
 
-/** Recordings a report with these filters would include (mirrors the backend rules). */
+/** Recordings a report with these filters would include (mirrors the backend rules: dates are upload dates). */
 export function recordingsMatching(recordings: Recording[], filters: ReportFilters): Recording[] {
   const wanted = new Set(filters.locations.map((l) => l.toLowerCase()));
   return recordings.filter((r) => {
     if (!isProcessed(r.status)) return false;
     if (wanted.size && !wanted.has((r.location || '').toLowerCase())) return false;
-    const day = r.recordingDate || r.interviewDate || r.createdAt.slice(0, 10);
+    const day = r.uploadDate || r.createdAt.slice(0, 10);
     if (filters.dateFrom && (!day || day < filters.dateFrom)) return false;
     if (filters.dateTo && (!day || day > filters.dateTo)) return false;
     return true;
@@ -64,7 +86,12 @@ export function reportLabel(report: Pick<ProgramReport, 'scopeLabel' | 'version'
 }
 
 export function reportFileName(report: Pick<ProgramReport, 'programName' | 'scope' | 'scopeLabel' | 'version'>): string {
-  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report';
+  const slug = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60) || 'report';
   const scope = report.scope === 'program' ? 'all-locations' : slug(report.scopeLabel);
   return `${slug(report.programName)}-${scope}-v${report.version}.html`;
 }

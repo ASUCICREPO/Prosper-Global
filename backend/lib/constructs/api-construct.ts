@@ -3,8 +3,6 @@ import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
-import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
-import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
 
 export interface ApiConstructProps {
@@ -13,7 +11,6 @@ export interface ApiConstructProps {
   uploadValidatorFn: lambda.IFunction;
   reportGeneratorFn: lambda.IFunction;
   programManagerFn: lambda.IFunction;
-  stateMachine: sfn.IStateMachine;
 }
 
 /**
@@ -26,6 +23,7 @@ export interface ApiConstructProps {
  *   GET  /programs/{programId}                     program + recordings
  *   GET|POST /programs/{programId}/reports         list / generate report versions
  *   GET  /programs/{programId}/reports/{reportId}  report HTML
+ *   POST /programs/{programId}/reports/{reportId}/retry  rebuild a failed version
  *   GET  /reports                                  all program reports (filters via query)
  *   GET  /recordings/{recordingId}/transcript      redacted transcript
  *   GET  /recordings/{recordingId}/analysis        per-recording analysis (read-only)
@@ -109,55 +107,6 @@ export class ApiConstruct extends Construct {
     const reportIntegration = new apigateway.LambdaIntegration(props.reportGeneratorFn);
     const programIntegration = new apigateway.LambdaIntegration(props.programManagerFn);
 
-    // Pipeline start: inline Lambda-backed integration that calls Step Functions
-    // We use the upload-validator Lambda as a proxy to start execution (the actual
-    // start-pipeline logic will be implemented in the Lambda). For now, wire it.
-    // Actually, we create a direct AWS integration to start the state machine.
-    const startExecutionRole = new iam.Role(this, 'StartExecutionRole', {
-      assumedBy: new iam.ServicePrincipal('apigateway.amazonaws.com'),
-    });
-    props.stateMachine.grantStartExecution(startExecutionRole);
-
-    const startPipelineIntegration = new apigateway.AwsIntegration({
-      service: 'states',
-      action: 'StartExecution',
-      integrationHttpMethod: 'POST',
-      options: {
-        credentialsRole: startExecutionRole,
-        requestTemplates: {
-          'application/json': `{
-  "stateMachineArn": "${props.stateMachine.stateMachineArn}",
-  "input": "$util.escapeJavaScript($input.body)"
-}`,
-        },
-        integrationResponses: [
-          {
-            statusCode: '200',
-            responseParameters: {
-              'method.response.header.Access-Control-Allow-Origin': `'${allowedOrigins[0] || '*'}'`,
-            },
-            responseTemplates: {
-              'application/json': '{"executionArn": "$input.path(\'$.executionArn\')", "startDate": "$input.path(\'$.startDate\')"}',
-            },
-          },
-          {
-            selectionPattern: '4\\d{2}',
-            statusCode: '400',
-            responseParameters: {
-              'method.response.header.Access-Control-Allow-Origin': `'${allowedOrigins[0] || '*'}'`,
-            },
-          },
-          {
-            selectionPattern: '5\\d{2}',
-            statusCode: '500',
-            responseParameters: {
-              'method.response.header.Access-Control-Allow-Origin': `'${allowedOrigins[0] || '*'}'`,
-            },
-          },
-        ],
-      },
-    });
-
     // --- Routes ---
 
     // POST /upload
@@ -186,7 +135,10 @@ export class ApiConstruct extends Construct {
     const programReportsResource = programIdResource.addResource('reports');
     programReportsResource.addMethod('GET', reportIntegration, cognitoAuth);
     programReportsResource.addMethod('POST', reportIntegration, cognitoAuth);
-    programReportsResource.addResource('{reportId}').addMethod('GET', reportIntegration, cognitoAuth);
+    const reportIdResource = programReportsResource.addResource('{reportId}');
+    reportIdResource.addMethod('GET', reportIntegration, cognitoAuth);
+    // POST /programs/{programId}/reports/{reportId}/retry — rebuild a failed version in place
+    reportIdResource.addResource('retry').addMethod('POST', reportIntegration, cognitoAuth);
 
     // POST /programs/{programId}/batches/{batchId}/complete — upload batch closed by the browser
     programIdResource.addResource('batches')
@@ -199,32 +151,8 @@ export class ApiConstruct extends Construct {
     recordingIdResource.addResource('transcript').addMethod('GET', programIntegration, cognitoAuth);
     recordingIdResource.addResource('analysis').addMethod('GET', programIntegration, cognitoAuth);
 
-    // POST /pipeline/start
-    const pipelineResource = this.api.root.addResource('pipeline');
-    const startResource = pipelineResource.addResource('start');
-    startResource.addMethod('POST', startPipelineIntegration, {
-      ...cognitoAuth,
-      methodResponses: [
-        {
-          statusCode: '200',
-          responseParameters: {
-            'method.response.header.Access-Control-Allow-Origin': true,
-          },
-        },
-        {
-          statusCode: '400',
-          responseParameters: {
-            'method.response.header.Access-Control-Allow-Origin': true,
-          },
-        },
-        {
-          statusCode: '500',
-          responseParameters: {
-            'method.response.header.Access-Control-Allow-Origin': true,
-          },
-        },
-      ],
-    });
+    // POST /pipeline/start — via the upload Lambda: CORS allow-list + idempotent start
+    this.api.root.addResource('pipeline').addResource('start').addMethod('POST', uploadIntegration, cognitoAuth);
 
     this.apiUrl = this.api.url;
   }

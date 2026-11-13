@@ -9,13 +9,11 @@ const app = new cdk.App();
 // --- CORS origins ---
 // amplifyAppUrl from CDK context (comma-separated main + branch preview URLs).
 // Always include localhost for local development.
-const amplifyAppUrl = app.node.tryGetContext('amplifyAppUrl') as string | undefined;
-const amplifyOrigins = amplifyAppUrl
-  ? amplifyAppUrl.split(',').map((o) => o.trim()).filter(Boolean)
-  : [];
-const allowedOrigins = Array.from(
-  new Set([...amplifyOrigins, 'http://localhost:3000']),
+// siteUrl: the CloudFront site URL (scripts/deploy-frontend.sh passes it).
+const contextOrigins = ['amplifyAppUrl', 'siteUrl'].flatMap((key) =>
+  ((app.node.tryGetContext(key) as string | undefined) ?? '').split(',').map((o) => o.trim()).filter(Boolean),
 );
+const allowedOrigins = Array.from(new Set([...contextOrigins, 'http://localhost:3000']));
 
 const env: cdk.Environment = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
@@ -35,6 +33,7 @@ const hostingStack = new AcornHostingStack(app, 'AcornHostingStack', {
 const apiStack = new AcornApiStack(app, 'AcornApiStack', {
   env,
   coreStackName: coreStack.stackName,
+  hostingStackName: hostingStack.stackName,
   allowedOrigins,
 });
 

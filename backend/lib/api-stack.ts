@@ -6,13 +6,16 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as os from 'os';
 import * as path from 'path';
+import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
 import { PipelineConstruct } from './constructs/pipeline-construct.js';
 import { ApiConstruct } from './constructs/api-construct.js';
+import { amplifyBranchName } from './hosting-stack.js';
 
 export interface AcornApiStackProps extends cdk.StackProps {
   coreStackName: string;
+  hostingStackName: string;
   allowedOrigins: string[];
 }
 
@@ -26,7 +29,7 @@ export class AcornApiStack extends Stack {
 
     Aspects.of(this).add(new AwsSolutionsChecks({ verbose: true }));
 
-    const { coreStackName, allowedOrigins } = props;
+    const { coreStackName, hostingStackName, allowedOrigins } = props;
     const allowedOriginsStr = allowedOrigins.join(',');
 
     // --- Import CoreStack outputs ---
@@ -312,17 +315,41 @@ export class AcornApiStack extends Stack {
     // =========================================================================
     // Lambda 7: Report Generator (consolidated, versioned program reports)
     // =========================================================================
-    // Decision: 120s timeout serves both the Step Functions auto-generation and the API;
-    //   API Gateway caps the synchronous POST at 29s, ample for aggregating JSON + rendering HTML.
+    // Decision: async build, 15 min timeout | API requests and the pipeline only create the
+    //   version (seconds); the function then invokes itself to have Claude write it — map →
+    //   merge → write over 100+ interviews takes minutes, beyond API Gateway's 29s.
     const reportGeneratorFn = new lambda.Function(this, 'ReportGeneratorFn', {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'report-generator')),
-      timeout: Duration.seconds(120),
+      timeout: Duration.minutes(15),
+      memorySize: 1024,
       architecture: lambdaArch,
       layers: [commonLayer],
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        CLAUDE_MODEL_ID: claudeModelId,
+      },
     });
+    // A failed build marks its version 'failed' itself; never re-run a long, costly build
+    reportGeneratorFn.configureAsyncInvoke({ retryAttempts: 0 });
+
+    // Self-invocation for the background build. A separate Policy (not the role's default
+    // policy) avoids a function ↔ policy dependency cycle.
+    new iam.Policy(this, 'ReportGeneratorSelfInvoke', {
+      roles: [reportGeneratorFn.role!],
+      statements: [new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [reportGeneratorFn.functionArn] })],
+    });
+    // Claude writes the report
+    reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:InvokeModel'],
+      resources: [claudeInferenceProfileArn, ...claudeModelArns],
+    }));
+    // Redacted transcripts only (clean/*/redacted.txt) — never raw audio or the PII token map
+    reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [`${bucketArn}/clean/*/redacted.txt`],
+    }));
 
     // Recordings: list a program's recordings, mark them reported
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
@@ -394,6 +421,10 @@ export class AcornApiStack extends Stack {
       kmsKeyArn,
     });
 
+    // POST /pipeline/start runs in the upload Lambda (idempotent start, CORS allow-list)
+    uploadValidatorFn.addEnvironment('STATE_MACHINE_ARN', pipeline.stateMachine.stateMachineArn);
+    pipeline.stateMachine.grantStartExecution(uploadValidatorFn);
+
     // =========================================================================
     // API Gateway
     // =========================================================================
@@ -405,8 +436,74 @@ export class AcornApiStack extends Stack {
       uploadValidatorFn,
       reportGeneratorFn,
       programManagerFn,
-      stateMachine: pipeline.stateMachine,
     });
+
+    // =========================================================================
+    // Amplify wiring (frontend env vars + build)
+    // Decision: Set env vars from ApiStack via UpdateApp | HostingStack deploys before the API
+    //   and cannot import the API URL without a circular reference. UpdateApp REPLACES the whole
+    //   env map, so every NEXT_PUBLIC_* var the HostingStack set is repeated here.
+    // Decision: Gated on githubRepo (not githubToken) | mirrors hosting-stack.ts.
+    // =========================================================================
+    if (this.node.tryGetContext('githubRepo')) {
+      const amplifyAppId = Fn.importValue(`${hostingStackName}-AmplifyAppId`);
+      const branchName = amplifyBranchName(this);
+      const amplifyAppArn = `arn:aws:amplify:${this.region}:${this.account}:apps/${amplifyAppId}`;
+      const amplifyEnv = {
+        AMPLIFY_MONOREPO_APP_ROOT: 'frontend',
+        NEXT_PUBLIC_API_URL: apiConstruct.apiUrl,
+        NEXT_PUBLIC_AWS_REGION: this.region,
+        NEXT_PUBLIC_USER_POOL_ID: userPoolId,
+        NEXT_PUBLIC_USER_POOL_CLIENT_ID: Fn.importValue(`${coreStackName}-UserPoolClientId`),
+        NEXT_PUBLIC_IDENTITY_POOL_ID: Fn.importValue(`${coreStackName}-IdentityPoolId`),
+      };
+      const updateEnvCall = {
+        service: 'Amplify',
+        action: 'updateApp',
+        parameters: { appId: amplifyAppId, environmentVariables: amplifyEnv },
+        physicalResourceId: PhysicalResourceId.of(`amplify-env-${Date.now()}`),
+      };
+      const updateEnv = new AwsCustomResource(this, 'UpdateAmplifyAppEnv', {
+        onCreate: updateEnvCall,
+        onUpdate: updateEnvCall,
+        installLatestAwsSdk: false,
+        policy: AwsCustomResourcePolicy.fromStatements([
+          new iam.PolicyStatement({ actions: ['amplify:UpdateApp'], resources: [amplifyAppArn] }),
+        ]),
+      });
+
+      // Build only after the env vars (with the API URL) are in place
+      const startJobCall = {
+        service: 'Amplify',
+        action: 'startJob',
+        parameters: { appId: amplifyAppId, branchName, jobType: 'RELEASE' },
+        physicalResourceId: PhysicalResourceId.of(`amplify-build-${Date.now()}`),
+      };
+      const triggerBuild = new AwsCustomResource(this, 'TriggerAmplifyBuild', {
+        onCreate: startJobCall,
+        onUpdate: startJobCall,
+        installLatestAwsSdk: false,
+        policy: AwsCustomResourcePolicy.fromStatements([
+          new iam.PolicyStatement({
+            actions: ['amplify:StartJob'],
+            // Scoped to this one app; any branch so a branch name with '/' needs no ARN encoding
+            resources: [`${amplifyAppArn}/branches/*/jobs/*`],
+          }),
+        ]),
+      });
+      triggerBuild.node.addDependency(updateEnv);
+
+      NagSuppressions.addResourceSuppressions(triggerBuild, [{
+        id: 'AwsSolutions-IAM5',
+        reason: 'amplify:StartJob on the ACoRN Amplify app only. Job IDs are created by the call itself, so the jobs/* suffix is required; branches/* avoids encoding branch names that contain "/".',
+      }], true);
+      // CDK's shared AwsCustomResource Lambda (one per stack, fixed construct ID)
+      NagSuppressions.addResourceSuppressionsByPath(this, `/${this.stackName}/AWS679f53fac002430cb0da5b7982bd2287/ServiceRole/Resource`, [{
+        id: 'AwsSolutions-IAM4',
+        appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'],
+        reason: 'CDK-vended AwsCustomResource Lambda — AWSLambdaBasicExecutionRole grants only CloudWatch Logs access for the function itself.',
+      }]);
+    }
 
     // =========================================================================
     // CfnOutputs
@@ -476,7 +573,7 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(reportGeneratorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 reports/* and work/* prefix wildcards required for dynamic per-program report keys and per-recording extracted JSON',
+      reason: 'S3 reports/*, work/* and clean/*/redacted.txt wildcards required for dynamic per-program report keys, per-recording extracted JSON and per-recording redacted transcripts (redacted text only).',
     }], true);
 
     NagSuppressions.addResourceSuppressions(programManagerFn, [{
@@ -509,14 +606,7 @@ export class AcornApiStack extends Stack {
       reason: 'X-Ray tracing is enabled via tracingEnabled: true on the state machine',
     }], true);
 
-    // StartExecution role in API construct
-    NagSuppressions.addResourceSuppressionsByPath(this,
-      `/${this.stackName}/Api/StartExecutionRole/DefaultPolicy/Resource`,
-      [{
-        id: 'AwsSolutions-IAM5',
-        reason: 'StartExecution role is scoped to the single state machine ARN; CDK grantStartExecution adds the required * suffix for execution ARN pattern',
-      }],
-    );
+
 
     // CloudWatch role for API Gateway (disabled by context flag but nag may still flag)
     NagSuppressions.addResourceSuppressionsByPath(this,

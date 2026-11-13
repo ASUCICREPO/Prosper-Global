@@ -2,13 +2,11 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // "Assessments" became programs + recordings; keep old links working
-  async redirects() {
-    return [
-      { source: '/pipeline', destination: '/programs', permanent: false },
-      { source: '/assessments/:id', destination: '/recordings/:id', permanent: false },
-    ];
-  },
+  // Decision: static export (next build → out/) | served from S3 + CloudFront; IDs are in
+  //   the query string (see lib/routes.ts). trailingSlash → each route is <route>/index.html.
+  output: 'export',
+  trailingSlash: true,
+  images: { unoptimized: true },
 };
 
 export default nextConfig;

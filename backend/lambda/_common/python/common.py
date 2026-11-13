@@ -230,8 +230,13 @@ def recording_location(item: dict) -> str:
 
 
 def recording_date(item: dict) -> str:
-    """YYYY-MM-DD used for date filters: interview date, else upload date."""
+    """YYYY-MM-DD shown as the recording's date: interview date, else upload date."""
     return (item.get('date') or item.get('createdAt') or '')[:10]
+
+
+def upload_date(item: dict) -> str:
+    """YYYY-MM-DD the file was uploaded — what report date filters use (client decision)."""
+    return (item.get('createdAt') or '')[:10]
 
 
 def recording_view(item: dict) -> dict:
@@ -245,6 +250,7 @@ def recording_view(item: dict) -> dict:
         'fileName': item.get('fileName', ''),
         'location': recording_location(item),
         'recordingDate': recording_date(item),
+        'uploadDate': upload_date(item),
         'language': item.get('language', ''),
         'uploadedBy': item.get('uploadedBy', ''),
         'uploadedByEmail': item.get('uploadedByEmail', ''),
@@ -375,7 +381,14 @@ def converse_text(bedrock_client, model_id: str, prompt: str, max_tokens: int = 
         messages=[{'role': 'user', 'content': [{'text': prompt}]}],
         inferenceConfig={'maxTokens': max_tokens, 'temperature': temperature},
     )
+    if response.get('stopReason') == 'max_tokens':
+        # A cut-off reply is unusable JSON; say so plainly so callers can retry with more room
+        raise ReplyTooLongError(f'Claude reply was cut off at {max_tokens} tokens')
     return response['output']['message']['content'][0]['text']
+
+
+class ReplyTooLongError(ValueError):
+    """The model reached max_tokens before finishing its reply."""
 
 
 def parse_model_json(text: str):

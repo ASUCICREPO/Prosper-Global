@@ -1,13 +1,12 @@
 'use client';
 
 /**
- * Program page (/programs/[programId]) — Figma "05 Assessment": header with
+ * Program page (/programs/view?id=…) — Figma "05 Assessment": header with
  * Upload audio / Generate summary report, the pipeline card, the audio files table
  * and the program's summary reports (latest, generate with filters, history).
  */
 
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
 import { SearchX, UploadCloud } from 'lucide-react';
 import { Breadcrumbs, PageHeader } from '@/components/layout/page-header';
 import PipelineOverview from '@/components/programs/pipeline-overview';
@@ -19,10 +18,10 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useProgram } from '@/hooks/use-programs';
 import { languageLabel } from '@/lib/constants/pipeline';
+import { uploadHref } from '@/lib/routes';
 import { formatDayRange } from '@/lib/utils';
 
-export default function ProgramPage() {
-  const { programId } = useParams<{ programId: string }>();
+export default function ProgramPage({ programId }: { programId: string }) {
   const { data: program, isLoading, error, notFound } = useProgram(programId);
 
   if (notFound) {
@@ -72,7 +71,7 @@ export default function ProgramPage() {
         actions={
           <>
             <Button variant="outline" asChild>
-              <Link href={`/upload?programId=${encodeURIComponent(program.id)}`}>
+              <Link href={uploadHref(program.id)}>
                 <UploadCloud /> Upload audio
               </Link>
             </Button>

@@ -17,6 +17,14 @@ export function recordingProgress(recording: Recording): number {
   return stages.length ? (stages.filter((s) => s.status === 'complete').length / stages.length) * 100 : 0;
 }
 
+/** A recording whose pipeline normally starts within seconds of upload. */
+const START_GRACE_MS = 3 * 60_000;
+
+/** Uploaded but processing never started (e.g. the browser lost the reply). */
+export function isNotStarted(recording: Recording): boolean {
+  return recording.status === 'uploaded' && Date.now() - new Date(recording.createdAt).getTime() > START_GRACE_MS;
+}
+
 /** Processed but no needs found — Figma "Little detail". */
 export function hasLittleDetail(recording: Recording): boolean {
   return isProcessed(recording.status) && recording.needCount === 0;
@@ -27,15 +35,22 @@ export function recordingStatusText(recording: Recording): string {
     const failed = stageCopy(recording.stages.find((s) => s.status === 'failed')?.name);
     return `Failed at ${failed?.title.toLowerCase() ?? 'a step'}`;
   }
+  if (isNotStarted(recording)) return 'Not started';
   if (hasLittleDetail(recording)) return 'Little detail · view';
-  if (isProcessed(recording.status)) return 'View report';
+  if (isProcessed(recording.status)) return 'View transcript';
   const current = stageCopy(recording.stages.find((s) => s.status === 'in-progress')?.name);
   return `${current?.short ?? 'Processing'}…`;
 }
 
 export function RecordingStatusBadge({ recording, className }: { recording: Recording; className?: string }) {
   const variant =
-    recording.status === 'failed' ? 'destructive' : hasLittleDetail(recording) ? 'warning' : isProcessed(recording.status) ? 'success' : 'default';
+    recording.status === 'failed'
+      ? 'destructive'
+      : hasLittleDetail(recording) || isNotStarted(recording)
+        ? 'warning'
+        : isProcessed(recording.status)
+          ? 'success'
+          : 'default';
   return (
     <Badge variant={variant} className={className}>
       {recordingStatusText(recording)}

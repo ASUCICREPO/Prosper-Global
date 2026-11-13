@@ -26,8 +26,10 @@ export interface Recording {
   batchId?: string;
   /** Typed at upload for the batch, else detected from the interview; 'Unknown location' if neither */
   location: string;
-  /** YYYY-MM-DD: interview date, else upload date (used by report date filters) */
+  /** YYYY-MM-DD shown as the recording's date: interview date, else upload date */
   recordingDate?: string;
+  /** YYYY-MM-DD the file was uploaded — what report date filters use */
+  uploadDate?: string;
   language: string;
   /** Signed-in Cognito user who uploaded it (name, or email) */
   uploadedBy: string;
@@ -112,12 +114,19 @@ export interface ProgramReport {
   programName: string;
   /** Versions are numbered per scope (same filters → next version) */
   version: number;
-  /** 'program' = All (no filters); 'filtered' = locations and/or date range */
+  /** 'program' = All (no filters, no focus); 'filtered' = locations, date range and/or focus */
   scope: 'program' | 'filtered';
   scopeKey: string;
   /** e.g. "All locations" or "Gulu, Kampala · 01 Jan 2026 – 31 Mar 2026" */
   scopeLabel: string;
   filters: ReportFilters;
+  /** Optional "Focus on…" instruction given when it was generated */
+  focus: string;
+  /** Written in the background: 'generating' → 'ready' (or 'failed') */
+  status: 'generating' | 'ready' | 'failed';
+  /** 'written' = Claude's analysis + figures; 'figures' = figures only (analysis unavailable) */
+  analysis: 'written' | 'figures' | 'legacy';
+  error?: string;
   /** 'auto' (an upload batch finished) or 'manual' */
   trigger: string;
   /** Set on automatic reports: the upload batch that triggered it */
@@ -125,6 +134,8 @@ export interface ProgramReport {
   generatedBy: string;
   generatedAt: string;
   recordingCount: number;
+  /** Recordings included in this version */
+  recordingIds: string[];
   locations: string[];
   totalNeeds: number;
   criticalNeeds: number;

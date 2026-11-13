@@ -1,15 +1,18 @@
-"""Upload Validator Lambda — POST /upload (presigned S3 URL) and GET /status/{assessmentId}.
+"""Upload Validator Lambda — POST /upload (presigned S3 URL), POST /pipeline/start and
+GET /status/{assessmentId}.
 
 Every recording belongs to a program and records the signed-in Cognito user who
 uploaded it (audit trail).
 """
 
+import json
 import os
 import re
 import uuid
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from common import (
     PROGRAM_SK,
@@ -32,22 +35,73 @@ from common import (
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 PROGRAMS_TABLE = os.environ.get('PROGRAMS_TABLE', '')
+STATE_MACHINE_ARN = os.environ.get('STATE_MACHINE_ARN', '')
 
 s3_client = boto3.client('s3', config=Config(signature_version='s3v4', s3={'addressing_style': 'virtual'}))
 dynamodb = boto3.resource('dynamodb')
+sfn_client = boto3.client('stepfunctions')
 
 PRESIGNED_URL_EXPIRY = 3600
 BATCH_ID_PATTERN = re.compile(r'[A-Za-z0-9-]{8,64}')
+ASSESSMENT_ID_PATTERN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
 def lambda_handler(event, context):
-    """Route: OPTIONS → preflight, GET → status, POST → upload."""
+    """Route: OPTIONS → preflight, GET → status, POST /pipeline/start → start, POST → upload."""
     log_info('Request received', http_method=event.get('httpMethod'), resource=event.get('resource'))
     if is_preflight(event):
         return create_response(200, {}, event)
     if event.get('httpMethod') == 'GET':
         return _handle_get_status(event)
+    if event.get('resource') == '/pipeline/start':
+        return _handle_start_pipeline(event)
     return _handle_upload(event)
+
+
+def _execution_arn(assessment_id):
+    return f"{STATE_MACHINE_ARN.replace(':stateMachine:', ':execution:')}:{assessment_id}"
+
+
+def _handle_start_pipeline(event):
+    """Start processing one uploaded recording.
+
+    Decision: execution name = recording ID | idempotent — a retried request (e.g. after a
+      dropped connection) returns the existing execution instead of starting a duplicate
+      pipeline for the same recording.
+    """
+    try:
+        if not get_caller(event).get('sub'):
+            return error_response(401, 'Sign in to start processing', event)
+        body = parse_json_body(event)
+        assessment_id = str(body.get('assessmentId', ''))
+        if not ASSESSMENT_ID_PATTERN.fullmatch(assessment_id):
+            return error_response(400, 'Invalid assessmentId', event)
+        item = dynamodb.Table(ASSESSMENTS_TABLE).get_item(Key={'assessmentId': assessment_id}).get('Item')
+        if not item:
+            return error_response(404, 'Recording not found', event)
+        # Only start when the audio actually arrived (the browser may have lost the upload)
+        try:
+            s3_client.head_object(Bucket=BUCKET_NAME, Key=item.get('s3Key', ''))
+        except ClientError as err:
+            if err.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
+                return error_response(409, "The audio file didn't finish uploading. Upload it again.", event)
+            raise
+        try:
+            result = sfn_client.start_execution(
+                stateMachineArn=STATE_MACHINE_ARN,
+                name=assessment_id,
+                input=json.dumps({'assessmentId': assessment_id}),
+            )
+            log_info('Pipeline started', assessmentId=assessment_id)
+            return create_response(200, {'executionArn': result['executionArn'], 'startDate': result['startDate'].isoformat()}, event)
+        except sfn_client.exceptions.ExecutionAlreadyExists:
+            log_info('Pipeline already started', assessmentId=assessment_id)
+            return create_response(200, {'executionArn': _execution_arn(assessment_id), 'alreadyStarted': True}, event)
+    except ValueError as e:
+        return error_response(400, str(e), event)
+    except Exception as e:
+        log_error('Pipeline start failed', error=str(e))
+        return error_response(500, 'Internal server error', event)
 
 
 def _handle_get_status(event):

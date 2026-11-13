@@ -14,6 +14,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Select } from '@/components/ui/input';
 import { formatShortDateTime } from '@/lib/utils';
 import type { ProgramDetail } from '@/types';
+import { recordingHref, uploadHref } from '@/lib/routes';
 
 const TH = 'px-3 py-3 text-left text-xs font-semibold tracking-[0.04em] text-muted-foreground uppercase first:pl-5 last:pr-5';
 
@@ -23,7 +24,7 @@ export default function RecordingsTable({ program }: { program: ProgramDetail })
     () => (location ? program.recordings.filter((r) => r.location === location) : program.recordings),
     [program.recordings, location],
   );
-  const uploadHref = `/upload?programId=${encodeURIComponent(program.id)}`;
+  const uploadLink = uploadHref(program.id);
 
   if (program.recordings.length === 0) {
     return (
@@ -33,7 +34,7 @@ export default function RecordingsTable({ program }: { program: ProgramDetail })
         description="Upload interview recordings to this program. Each one is transcribed, translated, anonymized and added to the summary report."
         action={
           <Button asChild>
-            <Link href={uploadHref}>
+            <Link href={uploadLink}>
               <UploadCloud /> Upload audio
             </Link>
           </Button>
@@ -78,7 +79,7 @@ export default function RecordingsTable({ program }: { program: ProgramDetail })
             {recordings.map((r) => (
               <tr key={r.id} className="border-b border-muted last:border-b-0 hover:bg-subtle" data-testid={`recording-row-${r.id}`}>
                 <td className="max-w-64 py-3.5 pr-3 pl-5">
-                  <Link href={`/recordings/${r.id}`} className="block truncate font-mono text-sm font-medium text-primary hover:underline" title={r.fileName}>
+                  <Link href={recordingHref(r.id)} className="block truncate font-mono text-sm font-medium text-primary hover:underline" title={r.fileName}>
                     {r.fileName}
                   </Link>
                 </td>
@@ -91,7 +92,7 @@ export default function RecordingsTable({ program }: { program: ProgramDetail })
                   <PipelineDots recording={r} />
                 </td>
                 <td className="py-3.5 pr-5 pl-3">
-                  <Link href={`/recordings/${r.id}`} className="rounded-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30">
+                  <Link href={recordingHref(r.id)} className="rounded-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30">
                     <RecordingStatusBadge recording={r} />
                   </Link>
                 </td>
