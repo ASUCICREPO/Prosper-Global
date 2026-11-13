@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lambda' / '_common' / 'python'))
+sys.path.insert(0, str(ROOT / 'lambda' / 'report-generator'))  
 
 
 class _ClientError(Exception):
@@ -70,14 +71,15 @@ class FilterTests(unittest.TestCase):
             {'locations': ['Gulu', 'Arua'], 'dateFrom': '2026-01-01', 'dateTo': '2026-03-31'}))
         self.assertEqual(label, 'Arua, Gulu · 01 Jan 2026 – 31 Mar 2026')
 
-    def test_matches_filters_uses_detected_location_and_interview_date(self):
+    def test_matches_filters_uses_detected_location_and_upload_date(self):
         filters = self.rg.parse_filters({'locations': ['Gulu'], 'dateFrom': '2026-01-01', 'dateTo': '2026-01-31'})
-        detected = {'status': 'extracted', 'location': '', 'extractedLocation': 'gulu', 'date': '2026-01-15'}
-        typed_outside_range = {'status': 'reported', 'location': 'Gulu', 'date': '2026-02-01'}
-        upload_date_fallback = {'status': 'reported', 'location': 'Gulu', 'createdAt': '2026-01-20T10:00:00Z'}
+        detected = {'status': 'extracted', 'location': '', 'extractedLocation': 'gulu', 'createdAt': '2026-01-15T09:00:00Z'}
+        uploaded_after = {'status': 'reported', 'location': 'Gulu', 'createdAt': '2026-02-01T09:00:00Z'}
+        # The interview date is ignored by filters: uploaded in range, interviewed before it
+        interviewed_earlier = {'status': 'reported', 'location': 'Gulu', 'date': '2025-12-01', 'createdAt': '2026-01-20T10:00:00Z'}
         self.assertTrue(self.rg.matches_filters(detected, filters))
-        self.assertFalse(self.rg.matches_filters(typed_outside_range, filters))
-        self.assertTrue(self.rg.matches_filters(upload_date_fallback, filters))
+        self.assertFalse(self.rg.matches_filters(uploaded_after, filters))
+        self.assertTrue(self.rg.matches_filters(interviewed_earlier, filters))
 
     def test_unknown_location_only_after_processing(self):
         self.assertEqual(self.rg.recording_location({'status': 'extracted'}), 'Unknown location')

@@ -1,31 +1,34 @@
 'use client';
 
 /**
- * RecordingJourney (/recordings/[id]) — Figma "06 File report" / "07 File transcript":
- * how the file was analyzed (4 steps), Report and Transcript (anonymized) tabs,
- * and a File details sidebar. While processing, the steps update live.
+ * RecordingJourney (/recordings/[id]) — Figma "07 File transcript": how the file was
+ * processed (4 steps), the anonymized transcript, and a File details sidebar. While
+ * processing, the steps update live.
+ *
+ * Decision: transcript only, no per-file report | the client wants one consolidated
+ *   report per program; each recording's Claude notes still feed that report.
  */
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Check, Clock, Download, Eye, Loader2, SearchX, UploadCloud, X } from 'lucide-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { Check, Clock, Eye, Loader2, Play, SearchX, UploadCloud, X } from 'lucide-react';
 import { Breadcrumbs } from '@/components/layout/page-header';
-import FileReport, { fileReportHtml } from '@/components/recordings/file-report';
-import { RecordingStatusBadge } from '@/components/recordings/recording-status';
+import { isNotStarted, RecordingStatusBadge } from '@/components/recordings/recording-status';
 import RedactedTranscript from '@/components/recordings/redacted-transcript';
-import { latestPerScope, reportHref } from '@/components/reports/report-versions-table';
+import { latestPerScope } from '@/components/reports/report-versions-table';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Segmented } from '@/components/ui/segmented';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useProgram, useRecording, useRecordingAnalysis } from '@/hooks/use-programs';
 import { useProgramReports } from '@/hooks/use-reports';
+import { errorMessage } from '@/lib/api-client';
+import { startPipeline } from '@/lib/services/uploads';
 import { FILE_STEPS, isDone, isProcessed, languageLabel, stageCopy } from '@/lib/constants/pipeline';
 import { cn, formatDay, formatShortDateTime } from '@/lib/utils';
 import type { PipelineStage, Recording, RecordingAnalysis } from '@/types';
-
-type Tab = 'report' | 'transcript';
+import { programHref, reportHref, uploadHref } from '@/lib/routes';
 
 function stepDetail(stage: string, recording: Recording, analysis?: RecordingAnalysis | null): string {
   const lang = languageLabel(recording.language);
@@ -55,8 +58,8 @@ const stepIcon: Record<PipelineStage['status'], { Icon: typeof Check; className:
 function AnalyzedSteps({ recording, analysis }: { recording: Recording; analysis?: RecordingAnalysis | null }) {
   const byName = new Map(recording.stages.map((s) => [s.name, s.status]));
   return (
-    <section aria-label="How this file was analyzed" className="mb-6 rounded-lg border bg-card p-4">
-      <h2 className="mb-3 text-sm font-semibold">How this file was analyzed</h2>
+    <section aria-label="How this file was processed" className="mb-6 rounded-lg border bg-card p-4">
+      <h2 className="mb-3 text-sm font-semibold">How this file was processed</h2>
       <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {FILE_STEPS.map((step) => {
           const status = byName.get(step.stage) ?? 'pending';
@@ -110,16 +113,37 @@ function LatestReportLink({ programId }: { programId: string }) {
   );
 }
 
+/** Recovery for an upload whose processing never started (safe to press twice: the server start is idempotent). */
+function NotStartedAlert({ recording, onStarted }: { recording: Recording; onStarted: () => void }) {
+  const [starting, setStarting] = useState(false);
+  const start = async () => {
+    setStarting(true);
+    try {
+      await startPipeline(recording.id);
+      toast.success('Processing started');
+      onStarted();
+    } catch (err) {
+      toast.error('Could not start processing', { description: errorMessage(err) });
+    } finally {
+      setStarting(false);
+    }
+  };
+  return (
+    <Alert variant="warning" className="mb-5 flex-col" data-testid="journey-not-started">
+      <AlertTitle>Processing hasn’t started</AlertTitle>
+      <AlertDescription>The audio was uploaded, but processing didn’t begin — usually because the connection dropped. Start it now.</AlertDescription>
+      <Button size="sm" className="mt-2 self-start" onClick={start} disabled={starting} data-testid="start-processing-btn">
+        {starting ? <Loader2 className="animate-spin" /> : <Play />} Start processing
+      </Button>
+    </Alert>
+  );
+}
+
 export default function RecordingJourney({ recordingId }: { recordingId: string }) {
-  const { data: recording, isLoading, error, notFound } = useRecording(recordingId);
+  const { data: recording, isLoading, error, notFound, refresh } = useRecording(recordingId);
   const processed = isProcessed(recording?.status);
   const { data: analysis } = useRecordingAnalysis(recordingId, processed);
   const { data: program } = useProgram(recording?.programId ?? '');
-  const [tab, setTab] = useState<Tab>('report');
-  // Deep link: /recordings/<id>#transcript opens the transcript tab
-  useEffect(() => {
-    if (window.location.hash === '#transcript') setTab('transcript');
-  }, []);
 
   if (notFound) {
     return (
@@ -151,41 +175,26 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
   }
 
   const failed = recording.status === 'failed';
-  const programHref = recording.programId ? `/programs/${encodeURIComponent(recording.programId)}` : '/programs';
+  const programPage = recording.programId ? programHref(recording.programId) : '/programs';
   const programName = program?.name ?? 'Program';
-
-  const downloadReport = () => {
-    if (!analysis) return;
-    const url = URL.createObjectURL(new Blob([fileReportHtml(recording.fileName, analysis, recording.location)], { type: 'text/html;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${recording.fileName.replace(/\.[^.]+$/, '') || 'recording'}-report.html`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  };
 
   return (
     <div data-testid="recording-journey" className="animate-fade-slide-up">
       <Breadcrumbs
-        back={{ label: 'Back to all files', href: programHref }}
-        crumbs={[{ label: 'Programs', href: '/programs' }, { label: programName, href: programHref }, { label: recording.fileName }]}
+        back={{ label: 'Back to all files', href: programPage }}
+        crumbs={[{ label: 'Programs', href: '/programs' }, { label: programName, href: programPage }, { label: recording.fileName }]}
       />
 
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <h1 className="truncate font-mono text-[26px] leading-[1.3] font-medium" title={recording.fileName}>
-            {recording.fileName}
-          </h1>
-          <RecordingStatusBadge recording={recording} />
-        </div>
-        {processed && (
-          <Button variant="outline" onClick={downloadReport} disabled={!analysis?.available} data-testid="download-file-report-btn">
-            <Download /> Download report
-          </Button>
-        )}
+      <div className="mb-5 flex min-w-0 items-center gap-3">
+        <h1 className="truncate font-mono text-[26px] leading-[1.3] font-medium" title={recording.fileName}>
+          {recording.fileName}
+        </h1>
+        <RecordingStatusBadge recording={recording} />
       </div>
 
       <AnalyzedSteps recording={recording} analysis={analysis} />
+
+      {isNotStarted(recording) && <NotStartedAlert recording={recording} onStarted={() => void refresh()} />}
 
       {failed && (
         <Alert variant="destructive" className="mb-5 flex-col" data-testid="journey-failed">
@@ -196,7 +205,7 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
             <span className="font-mono text-xs">{recording.id}</span>
           </AlertDescription>
           <Button variant="destructive" size="sm" className="mt-2 self-start" asChild>
-            <Link href={`/upload?programId=${encodeURIComponent(recording.programId)}`}>
+            <Link href={uploadHref(recording.programId)}>
               <UploadCloud /> Upload again
             </Link>
           </Button>
@@ -204,42 +213,22 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
       )}
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <section className="overflow-hidden rounded-lg border bg-card">
-          <div className="border-b border-divider px-3 py-2.5">
-            <Segmented<Tab>
-              label="File views"
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: 'report', label: 'Report' },
-                { value: 'transcript', label: 'Transcript (anonymized)' },
-              ]}
-            />
-          </div>
+        <section className="overflow-hidden rounded-lg border bg-card" aria-label="Anonymized transcript">
+          <h2 className="border-b border-divider px-6 py-3.5 text-base font-semibold sm:px-8">Transcript (anonymized)</h2>
           <div className="px-6 pt-6 pb-8 sm:px-8">
             {!processed ? (
               <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
                 {failed ? (
-                  'No report — processing stopped before analysis.'
+                  'No transcript — processing stopped before the transcript was anonymized.'
                 ) : (
                   <>
-                    <Loader2 className="size-4 animate-spin" /> The report and anonymized transcript appear when analysis finishes. You can leave
-                    this page.
+                    <Loader2 className="size-4 animate-spin" /> The anonymized transcript appears when processing finishes. You can leave this
+                    page.
                   </>
                 )}
               </p>
-            ) : tab === 'report' ? (
-              analysis ? (
-                analysis.available ? (
-                  <FileReport analysis={analysis} location={recording.location} />
-                ) : (
-                  <p className="text-sm text-muted-foreground">The analysis for this file is no longer available (working files are kept for 90 days).</p>
-                )
-              ) : (
-                <Skeleton className="h-64" />
-              )
             ) : (
-              <RedactedTranscript recordingId={recording.id} analysis={analysis} />
+              <RedactedTranscript recordingId={recording.id} fileName={recording.fileName} analysis={analysis} />
             )}
           </div>
         </section>
@@ -259,7 +248,7 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
           </section>
           {isDone(recording.status) && recording.programId && <LatestReportLink programId={recording.programId} />}
           <Button variant="outline" className="w-full" asChild>
-            <Link href={programHref}>Back to all files</Link>
+            <Link href={programPage}>Back to all files</Link>
           </Button>
         </aside>
       </div>

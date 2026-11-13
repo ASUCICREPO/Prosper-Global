@@ -1,9 +1,14 @@
-"""Report Generator Lambda — consolidated, versioned program reports.
+"""Report Generator Lambda — consolidated, versioned program reports written by Claude.
 
 A report covers every processed recording in a program (scope "program" = All), or
-only those matching filters (scope "filtered": locations and/or a date range on the
-interview date, falling back to the upload date). Each generation is a new version of
-its scope; earlier versions are kept.
+only those matching filters and/or a focus prompt (scope "filtered": locations, an
+upload-date range, "Focus on…"). Each generation is a new version of its scope;
+earlier versions are kept.
+
+Generation is asynchronous: the request creates the version with status 'generating'
+and returns at once; this function then invokes itself ({mode: buildReport}) to write
+it (writer.py: map → merge → write, with verified quotes) and render it (render.py).
+If Claude is unavailable the version is still produced from the figures alone.
 
 Automatic reports: recordings uploaded together form a batch. When the LAST recording
 of a batch finishes (processed or failed), one All-scope report version is generated,
@@ -14,11 +19,14 @@ Modes:
       as finished in its batch; generate the batch report when the batch is complete
   POST /programs/{programId}/batches/{batchId}/complete  {recordingCount} — the browser
       closes a batch after uploading (how many pipelines it started)
-  POST /programs/{programId}/reports            generate {locations?, dateFrom?, dateTo?}
+  POST /programs/{programId}/reports            generate {locations?, dateFrom?, dateTo?, focus?} → 202
+  POST /programs/{programId}/reports/{reportId}/retry  rebuild a failed version in place
+  {mode: 'buildReport', programId, reportId}     (async self-invocation) write + render one version
   GET  /programs/{programId}/reports            list versions
   GET  /programs/{programId}/reports/{reportId} report HTML
   GET  /reports                                  all program reports (?programId=)
 
+Decision: async generation | writing 100+ interviews takes minutes; API Gateway allows 29s.
 Decision: Aggregation runs inside report generation (no separate aggregator step) | a
   report is always built from the program's current recordings, so regeneration and
   filters need no extra pipeline state.
@@ -28,21 +36,28 @@ Decision: Batch completion is counted in DynamoDB (expected vs finished, conditi
 """
 
 import hashlib
-import html
+import json
 import os
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
+
+import render
+import writer
 
 from common import (
     BATCH_SK_PREFIX,
+    DEFAULT_CLAUDE_MODEL_ID,
+    ReplyTooLongError,
     PROCESSED_STATUSES,
     PROGRAM_SK,
     REPORT_SK_PREFIX,
     clean_text,
+    converse_text,
     create_response,
     error_response,
     get_caller,
@@ -53,10 +68,12 @@ from common import (
     log_warning,
     now_iso,
     parse_json_body,
+    parse_model_json,
     query_program_recordings,
     read_s3_json,
     read_s3_text,
     recording_date,
+    upload_date,
     recording_location,
     set_assessment_status,
     write_s3_text,
@@ -65,17 +82,24 @@ from common import (
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 PROGRAMS_TABLE = os.environ.get('PROGRAMS_TABLE', '')
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
+lambda_client = boto3.client('lambda')
+# Adaptive retries absorb Bedrock throttling when location groups run in parallel
+bedrock_client = boto3.client('bedrock-runtime', config=Config(
+    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+
+STATUS_GENERATING, STATUS_READY, STATUS_FAILED = 'generating', 'ready', 'failed'
 
 SEVERITIES = ('critical', 'high', 'medium', 'low')
 DEMOGRAPHIC_KEYS = (
     ('totalMentioned', 'People mentioned'), ('children', 'Children'), ('women', 'Women'),
     ('elderly', 'Elderly'), ('disabled', 'People with disabilities'),
 )
-SEVERITY_COLORS = {'critical': '#dc2626', 'high': '#f97316', 'medium': '#ca8a04', 'low': '#16a34a'}
 MAX_QUOTES_PER_LOCATION = 6
+MAX_REPLY_TOKENS = 32000  # retry ceiling for a cut-off reply (Sonnet allows more)
 
 
 # ─── Aggregation ────────────────────────────────────────────────────────────
@@ -101,6 +125,7 @@ def _load_extracted(recordings):
 def _summarise(entries):
     """Aggregate a list of (recording, extracted) pairs."""
     categories = Counter()
+    sector_interviews = Counter()  # interviews raising at least one need in the sector
     severities = Counter()
     demographics = Counter()
     quotes, urgent, recommendations = [], [], []
@@ -108,6 +133,7 @@ def _summarise(entries):
         for need in data.get('needs', []):
             categories[need.get('category', 'other')] += 1
             severities[need.get('severity', 'low')] += 1
+        sector_interviews.update({need.get('category', 'other') for need in data.get('needs', [])})
         for key, _label in DEMOGRAPHIC_KEYS:
             value = (data.get('demographics') or {}).get(key, 0)
             if isinstance(value, (int, float)):
@@ -118,6 +144,7 @@ def _summarise(entries):
     return {
         'recordingCount': len(entries),
         'categories': categories.most_common(),
+        'sectorInterviews': sector_interviews.most_common(),
         'severities': {s: severities.get(s, 0) for s in SEVERITIES},
         'demographics': {k: demographics.get(k, 0) for k, _ in DEMOGRAPHIC_KEYS},
         'urgentIssues': list(dict.fromkeys(urgent)),
@@ -131,6 +158,8 @@ def _aggregate(recordings):
     entries = _load_extracted(recordings)
     if not entries:
         raise NoRecordingsError('No processed recordings to report on yet')
+    # Stable order (location, date, file) — it numbers the recordings R1, R2… in the report
+    entries.sort(key=lambda e: (_recording_location(e[0]).lower(), recording_date(e[0]), e[0].get('fileName', '')))
     by_location = defaultdict(list)
     for rec, data in entries:
         by_location[_recording_location(rec)].append((rec, data))
@@ -138,120 +167,8 @@ def _aggregate(recordings):
         'overall': _summarise(entries),
         'locations': {loc: _summarise(items) for loc, items in sorted(by_location.items(), key=lambda kv: kv[0].lower())},
         'recordings': [rec for rec, _ in entries],
+        'entries': entries,
     }
-
-
-# ─── HTML ───────────────────────────────────────────────────────────────────
-
-def _e(value):
-    return html.escape(str(value), quote=True)
-
-
-def _pill(text, bg, fg='#fff'):
-    return (f'<span style="display:inline-block;padding:3px 10px;margin:3px;border-radius:999px;'
-            f'background:{bg};color:{fg};font-size:12px;font-weight:600;">{_e(text)}</span>')
-
-
-def _list(items, empty='None reported.'):
-    if not items:
-        return f'<p style="color:#94a3b8;font-size:13px;margin:4px 0;">{empty}</p>'
-    return '<ul style="margin:4px 0;padding-left:20px;">' + ''.join(
-        f'<li style="font-size:13px;color:#334155;margin:3px 0;">{_e(i)}</li>' for i in items) + '</ul>'
-
-
-def _section(title, body):
-    return (f'<div style="margin-top:16px;"><h3 style="margin:0 0 6px;font-size:14px;color:#475569;">'
-            f'{_e(title)}</h3>{body}</div>')
-
-
-def _summary_block(summary):
-    needs = ''.join(_pill(f'{cat} ({n})', '#e0e7ff', '#3730a3') for cat, n in summary['categories']) or _list([])
-    severity = ''.join(_pill(f'{s.title()} ({n})', SEVERITY_COLORS[s]) for s, n in summary['severities'].items() if n) or _list([])
-    demo_rows = ''.join(
-        f'<tr><td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;">{_e(label)}</td>'
-        f'<td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;text-align:right;">'
-        f'{summary["demographics"][key]}</td></tr>'
-        for key, label in DEMOGRAPHIC_KEYS)
-    quotes = ''.join(
-        f'<blockquote style="margin:6px 0;padding:8px 14px;border-left:3px solid #6366f1;background:#f8fafc;'
-        f'font-style:italic;color:#475569;font-size:13px;">&ldquo;{_e(q)}&rdquo;</blockquote>'
-        for q in summary['keyQuotes']) or _list([], 'No quotes available.')
-    return (
-        _section('Identified needs', needs)
-        + _section('Severity', severity)
-        + _section('Urgent issues', _list(summary['urgentIssues']))
-        + _section('Recommendations', _list(summary['recommendations']))
-        + _section('Demographics mentioned', f'<table style="width:100%;border-collapse:collapse;">{demo_rows}</table>')
-        + _section('Key quotes', quotes)
-    )
-
-
-def _card(inner):
-    return ('<div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;'
-            f'margin:16px 0;box-shadow:0 1px 2px rgba(0,0,0,0.05);">{inner}</div>')
-
-
-def _stat(value, label):
-    return ('<div style="flex:1;min-width:150px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;'
-            f'padding:16px;text-align:center;"><div style="font-size:28px;font-weight:700;color:#4f46e5;">{_e(value)}</div>'
-            f'<div style="font-size:13px;color:#64748b;margin-top:2px;">{_e(label)}</div></div>')
-
-
-def _build_html(program, meta, aggregated):
-    overall = aggregated['overall']
-    scope_label = meta['scopeLabel']
-    batch_note = ''
-    if meta.get('batch'):
-        batch = meta['batch']
-        failed = batch.get('failedFiles') or []
-        failed_text = (f' {len(failed)} could not be processed and are not included: {", ".join(sorted(failed))}.'
-                       if failed else '')
-        batch_note = (f'<p style="margin:12px 0 0;padding:10px 14px;border-radius:8px;background:#eef2ff;color:#3730a3;'
-                      f'font-size:13px;">Generated automatically after an upload of {batch["expected"]} '
-                      f'recording(s) by {_e(batch.get("uploadedBy") or "a team member")}.{_e(failed_text)}</p>')
-    stats = (_stat(overall['recordingCount'], 'Recordings')
-             + _stat(len(aggregated['locations']), 'Locations')
-             + _stat(overall['totalNeeds'], 'Needs identified')
-             + _stat(overall['severities']['critical'], 'Critical needs'))
-
-    location_cards = ''.join(
-        _card(f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">'
-              f'<h2 style="margin:0;font-size:18px;color:#0f172a;">{_e(loc)}</h2>'
-              f'{_pill(f"{s["recordingCount"]} recording(s)", "#dbeafe", "#1e40af")}</div>{_summary_block(s)}')
-        for loc, s in aggregated['locations'].items())
-
-    recording_rows = ''.join(
-        f'<tr><td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">{_e(r.get("fileName", ""))}</td>'
-        f'<td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">{_e(_recording_location(r))}</td>'
-        f'<td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">{_e(r.get("uploadedBy", "") or "-")}</td>'
-        f'<td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">{_e(recording_date(r))}</td></tr>'
-        for r in aggregated['recordings'])
-
-    overview = (_card('<h2 style="margin:0;font-size:18px;color:#0f172a;">Program overview</h2>'
-                      + _summary_block(overall)) if len(aggregated['locations']) > 1 else '')
-
-    th = 'style="padding:6px 10px;text-align:left;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;"'
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{_e(program.get('name', 'Program'))} — Needs Report v{meta['version']}</title></head>
-<body style="margin:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1e293b;">
-<header style="background:linear-gradient(135deg,#1e40af,#6366f1);color:#fff;padding:28px 24px;text-align:center;">
-  <p style="margin:0 0 4px;font-size:13px;opacity:.85;letter-spacing:.04em;text-transform:uppercase;">ACoRN Humanitarian Needs Report</p>
-  <h1 style="margin:0 0 6px;font-size:26px;">{_e(program.get('name', 'Program'))}</h1>
-  <p style="margin:0;font-size:14px;opacity:.9;">{_e(scope_label)} · Version {meta['version']} · Generated {_e(meta['generatedAtLabel'])}</p>
-</header>
-<main style="max-width:960px;margin:0 auto;padding:20px 24px;">
-  <div style="display:flex;gap:12px;flex-wrap:wrap;">{stats}</div>
-  {batch_note}
-  {overview}
-  {location_cards}
-  {_card(f'<h2 style="margin:0 0 8px;font-size:16px;color:#0f172a;">Recordings included</h2>'
-         f'<table style="width:100%;border-collapse:collapse;"><tr><th {th}>File</th><th {th}>Location</th>'
-         f'<th {th}>Uploaded by</th><th {th}>Date</th></tr>{recording_rows}</table>')}
-</main>
-<footer style="text-align:center;padding:20px;color:#94a3b8;font-size:12px;border-top:1px solid #e2e8f0;">
-  Report {_e(meta['reportId'])} · {meta['trigger']} · Personal information was removed before analysis.
-</footer></body></html>"""
 
 
 # ─── Filters ────────────────────────────────────────────────────────────────
@@ -293,15 +210,17 @@ def parse_filters(raw):
     return {'locations': sorted(unique.values(), key=str.lower), 'dateFrom': date_from, 'dateTo': date_to}
 
 
-def is_all_scope(filters):
-    return not (filters['locations'] or filters['dateFrom'] or filters['dateTo'])
+def is_all_scope(filters, focus=''):
+    return not (filters['locations'] or filters['dateFrom'] or filters['dateTo'] or focus)
 
 
-def scope_key(filters):
-    """Version counter key: the same filters always continue the same version sequence."""
-    if is_all_scope(filters):
+def scope_key(filters, focus=''):
+    """Version counter key: the same filters (and focus) always continue the same version sequence."""
+    if is_all_scope(filters, focus):
         return ALL_SCOPE_KEY
     canonical = '|'.join([','.join(l.lower() for l in filters['locations']), filters['dateFrom'], filters['dateTo']])
+    if focus:
+        canonical += '|focus:' + focus.lower()
     return 'f:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:20]
 
 
@@ -327,7 +246,7 @@ def matches_filters(recording, filters):
         wanted = {l.lower() for l in filters['locations']}
         if recording_location(recording).lower() not in wanted:
             return False
-    day = recording_date(recording)
+    day = upload_date(recording)
     if filters['dateFrom'] and (not day or day < filters['dateFrom']):
         return False
     if filters['dateTo'] and (not day or day > filters['dateTo']):
@@ -349,58 +268,42 @@ def _next_version(programs_table, program_id, key):
     return int(response['Attributes'][f'reportVersion#{key}'])
 
 
-def generate_report(program_id, filters=None, generated_by='', trigger='manual', batch=None):
-    """Build, store and register a new report version. Returns its metadata."""
+def generate_report(program_id, filters=None, generated_by='', trigger='manual', batch=None, focus=''):
+    """Create a new report version (status 'generating') and start writing it in the
+    background. Returns its metadata at once. Raises LookupError / NoRecordingsError."""
     filters = filters or parse_filters({})
+    focus = writer.clean_focus(focus)
     programs_table = dynamodb.Table(PROGRAMS_TABLE)
-    assessments_table = dynamodb.Table(ASSESSMENTS_TABLE)
     program = get_program(programs_table, program_id)
     if not program:
         raise LookupError('Program not found')
 
-    recordings = [r for r in query_program_recordings(assessments_table, program_id)
+    recordings = [r for r in query_program_recordings(dynamodb.Table(ASSESSMENTS_TABLE), program_id)
                   if r.get('status') in PROCESSED_STATUSES and matches_filters(r, filters)]
     if not recordings:
         raise NoRecordingsError('No processed recordings match these filters')
-    aggregated = _aggregate(recordings)
 
-    all_scope = is_all_scope(filters)
-    key = scope_key(filters)
-    now = datetime.now(timezone.utc)
-    report_id = f'{now.strftime("%Y%m%d%H%M%S")}-{uuid.uuid4().hex[:6]}'
-    meta = {
-        'reportId': report_id,
-        'version': _next_version(programs_table, program_id, key),
-        'scopeLabel': scope_label(filters),
-        'trigger': trigger,
-        'generatedAtLabel': now.strftime('%Y-%m-%d %H:%M UTC'),
-        'batch': batch,
-    }
-
-    report_key = f'reports/{program_id}/{report_id}.html'
-    body = _build_html(program, meta, aggregated)
-    write_s3_text(s3_client, BUCKET_NAME, report_key, body, 'text/html')
-
+    key = scope_key(filters, focus)
+    report_id = f'{datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")}-{uuid.uuid4().hex[:6]}'
     item = {
         'programId': program_id,
         'sk': f'{REPORT_SK_PREFIX}{report_id}',
         'reportId': report_id,
         'programName': program.get('name', ''),
-        'version': meta['version'],
-        'scope': 'program' if all_scope else 'filtered',
+        'version': _next_version(programs_table, program_id, key),
+        'scope': 'program' if is_all_scope(filters, focus) else 'filtered',
         'scopeKey': key,
-        'scopeLabel': meta['scopeLabel'],
+        'scopeLabel': scope_label(filters),
         'filters': filters,
+        'focus': focus,
         'trigger': trigger,
         'generatedBy': generated_by,
         'generatedAt': now_iso(),
-        'recordingCount': len(aggregated['recordings']),
-        'recordingIds': [r['assessmentId'] for r in aggregated['recordings']],
-        'locations': list(aggregated['locations'].keys()),
-        'totalNeeds': aggregated['overall']['totalNeeds'],
-        'criticalNeeds': aggregated['overall']['severities']['critical'],
-        's3Key': report_key,
-        'size': len(body.encode('utf-8')),
+        'status': STATUS_GENERATING,
+        # The exact recordings are fixed now, so the version is reproducible and traceable
+        'recordingIds': [r['assessmentId'] for r in recordings],
+        'recordingCount': len(recordings),
+        'locations': sorted({recording_location(r) for r in recordings}, key=str.lower),
     }
     if batch:
         item['batchId'] = batch['batchId']
@@ -409,20 +312,191 @@ def generate_report(program_id, filters=None, generated_by='', trigger='manual',
         item['batchUploadedBy'] = batch.get('uploadedBy', '')
     programs_table.put_item(Item=item)
 
+    _start_build(program_id, report_id)
+    log_info('Report started', programId=program_id, reportId=report_id, version=item['version'], scopeKey=key,
+             recordingCount=item['recordingCount'], trigger=trigger, focus=bool(focus),
+             batchId=(batch or {}).get('batchId', ''))
+    return report_view(item)
+
+
+def _call_claude(prompt, max_tokens):
+    """One Claude request returning JSON. A malformed reply is retried once; a reply cut off
+    at the token limit is retried once with twice the room."""
+    for attempt in (1, 2):
+        try:
+            return parse_model_json(converse_text(bedrock_client, CLAUDE_MODEL_ID, prompt, max_tokens=max_tokens))
+        except ReplyTooLongError:
+            if attempt == 2:
+                raise
+            log_warning('Claude reply was cut off; retrying with more room', maxTokens=max_tokens)
+            max_tokens = min(max_tokens * 2, MAX_REPLY_TOKENS)
+        except ValueError:  # includes json.JSONDecodeError
+            if attempt == 2:
+                raise
+            log_warning('Claude returned invalid JSON; retrying')
+
+
+def _read_transcript(recording_id):
+    try:
+        return read_s3_text(s3_client, BUCKET_NAME, f'clean/{recording_id}/redacted.txt')
+    except Exception as err:
+        log_warning('Redacted transcript unavailable; using notes only', assessmentId=recording_id, error=str(err))
+        return ''
+
+
+def _prompt_stats(aggregated):
+    def compact(summary):
+        return {'recordings': summary['recordingCount'], 'needs': summary['totalNeeds'],
+                'interviewsBySector': dict(summary['sectorInterviews']),
+                'needsBySeverity': summary['severities'], 'needsBySector': dict(summary['categories']),
+                'peopleMentioned': summary['demographics']}
+    return {'overall': compact(aggregated['overall']),
+            'byLocation': {loc: compact(s) for loc, s in aggregated['locations'].items()}}
+
+
+def _write_analysis(program, item, aggregated):
+    """Claude's written analysis, or None when it cannot be produced (figures-only report)."""
+    sources = defaultdict(list)
+    for rec, extracted in aggregated['entries']:
+        sources[recording_location(rec)].append(writer.interview_source(
+            rec['assessmentId'], recording_location(rec), recording_date(rec), extracted,
+            _read_transcript(rec['assessmentId'])))
+    try:
+        return writer.write(_call_claude, program.get('name', 'Program'), item.get('scopeLabel', ''),
+                            _prompt_stats(aggregated), dict(sources), item.get('focus', ''))
+    except Exception as err:
+        log_error('Written analysis failed; producing a figures-only report', reportId=item['reportId'], error=str(err))
+        return None
+
+
+class NotRetryableError(Exception):
+    """The version is ready, or is still being written."""
+
+
+def _start_build(program_id, report_id):
+    lambda_client.invoke(
+        FunctionName=os.environ.get('AWS_LAMBDA_FUNCTION_NAME', ''),
+        InvocationType='Event',
+        Payload=json.dumps({'mode': 'buildReport', 'programId': program_id, 'reportId': report_id}).encode('utf-8'),
+    )
+
+
+def retry_report(program_id, report_id, retried_by=''):
+    """Rebuild a failed version in place: same version number, recordings, filters and focus.
+
+    Decision: user-triggered retry, not automatic | a person decides after seeing the
+      failure; nothing long or costly repeats silently. The conditional update lets only
+      one retry start, even if the button is pressed twice.
+    """
+    programs_table = dynamodb.Table(PROGRAMS_TABLE)
+    key = {'programId': program_id, 'sk': f'{REPORT_SK_PREFIX}{report_id}'}
+    stale_before = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - BUILD_STALE_AFTER_S,
+                                          timezone.utc).isoformat()
+    try:
+        item = programs_table.update_item(
+            Key=key,
+            UpdateExpression='SET #s = :gen, generatedAt = :t, retriedBy = :by ADD retryCount :one REMOVE #e, completedAt',
+            ConditionExpression='attribute_exists(sk) AND (#s = :failed OR (#s = :gen AND generatedAt < :stale))',
+            ExpressionAttributeNames={'#s': 'status', '#e': 'error'},
+            ExpressionAttributeValues={':gen': STATUS_GENERATING, ':failed': STATUS_FAILED, ':t': now_iso(),
+                                       ':by': retried_by, ':one': 1, ':stale': stale_before},
+            ReturnValues='ALL_NEW',
+        )['Attributes']
+    except ClientError as err:
+        if not _is_conditional_failure(err):
+            raise
+        existing = programs_table.get_item(Key=key).get('Item')
+        if not existing:
+            raise LookupError('Report not found')
+        raise NotRetryableError('This report is ready or is already being written.')
+    _start_build(program_id, report_id)
+    log_info('Report retry started', programId=program_id, reportId=report_id, retryCount=int(item.get('retryCount', 1)))
+    return report_view(item)
+
+
+def build_report(program_id, report_id):
+    """Background worker: write, render and store one report version.
+
+    Never raises: a failure marks the version 'failed' (Lambda's async retries would
+    otherwise repeat a long, costly build)."""
+    programs_table = dynamodb.Table(PROGRAMS_TABLE)
+    key = {'programId': program_id, 'sk': f'{REPORT_SK_PREFIX}{report_id}'}
+    item = programs_table.get_item(Key=key).get('Item')
+    if not item or item.get('status') != STATUS_GENERATING:
+        log_info('Report not waiting to be built; skipping', programId=program_id, reportId=report_id)
+        return {'reportId': report_id, 'skipped': True}
+    try:
+        program = get_program(programs_table, program_id) or {'name': item.get('programName', '')}
+        wanted = set(item.get('recordingIds') or [])
+        recordings = [r for r in query_program_recordings(dynamodb.Table(ASSESSMENTS_TABLE), program_id)
+                      if r['assessmentId'] in wanted]
+        aggregated = _aggregate(recordings)
+        written = _write_analysis(program, item, aggregated)
+
+        generated = datetime.now(timezone.utc)
+        meta = {
+            'reportId': report_id, 'version': int(item.get('version', 0)), 'scopeLabel': item.get('scopeLabel', ''),
+            'trigger': item.get('trigger', ''), 'generatedAtLabel': generated.strftime('%d %b %Y, %H:%M UTC'),
+            'focus': item.get('focus', ''),
+            'batch': ({'expected': int(item.get('batchRecordingCount', 0)), 'failedFiles': item.get('batchFailedFiles') or [],
+                       'uploadedBy': item.get('batchUploadedBy', '')} if item.get('batchId') else None),
+        }
+        body = render.build_html(program, meta, aggregated, written, recording_location, recording_date, upload_date)
+        report_key = f'reports/{program_id}/{report_id}.html'
+        write_s3_text(s3_client, BUCKET_NAME, report_key, body, 'text/html')
+
+        programs_table.update_item(
+            Key=key,
+            UpdateExpression=('SET #s = :s, s3Key = :k, #z = :z, recordingCount = :c, recordingIds = :ids, '
+                              '#l = :l, totalNeeds = :n, criticalNeeds = :cr, analysis = :a, completedAt = :t'),
+            ExpressionAttributeNames={'#s': 'status', '#z': 'size', '#l': 'locations'},
+            ExpressionAttributeValues={
+                ':s': STATUS_READY, ':k': report_key, ':z': len(body.encode('utf-8')),
+                ':c': len(aggregated['recordings']), ':ids': [r['assessmentId'] for r in aggregated['recordings']],
+                ':l': list(aggregated['locations'].keys()), ':n': aggregated['overall']['totalNeeds'],
+                ':cr': aggregated['overall']['severities']['critical'],
+                ':a': 'written' if written else 'figures', ':t': now_iso()},
+        )
+    except Exception as err:
+        log_error('Report build failed', programId=program_id, reportId=report_id, error=str(err))
+        programs_table.update_item(
+            Key=key, UpdateExpression='SET #s = :s, #e = :e, completedAt = :t',
+            ExpressionAttributeNames={'#s': 'status', '#e': 'error'},
+            ExpressionAttributeValues={':s': STATUS_FAILED, ':e': 'The report could not be generated. Try again.',
+                                       ':t': now_iso()})
+        return {'reportId': report_id, 'status': STATUS_FAILED}
+
     # The first All-scope report that includes a recording completes its pipeline view
-    if all_scope:
+    if item.get('scope') == 'program':
+        assessments_table = dynamodb.Table(ASSESSMENTS_TABLE)
         reported_at = now_iso()
         for rec in aggregated['recordings']:
             if rec.get('status') != 'reported':
                 try:
-                    set_assessment_status(assessments_table, rec['assessmentId'], 'reported', reportId=report_id, reportedAt=reported_at)
+                    set_assessment_status(assessments_table, rec['assessmentId'], 'reported',
+                                          reportId=report_id, reportedAt=reported_at)
                 except Exception as err:
                     log_warning('Failed to mark recording reported', assessmentId=rec['assessmentId'], error=str(err))
+    log_info('Report ready', programId=program_id, reportId=report_id, analysis='written' if written else 'figures',
+             recordingCount=len(aggregated['recordings']),
+             **({'aiRequests': written['requests'], **written['verification']} if written else {}))
+    return {'reportId': report_id, 'status': STATUS_READY}
 
-    log_info('Report generated', programId=program_id, reportId=report_id, version=meta['version'],
-             scopeKey=key, recordingCount=item['recordingCount'], trigger=trigger,
-             batchId=(batch or {}).get('batchId', ''))
-    return report_view(item)
+
+BUILD_STALE_AFTER_S = 20 * 60  # longer than the 15-minute Lambda limit
+
+
+def _effective_status(item):
+    """A build killed by the Lambda time limit never updates its version; show it as failed."""
+    status = item.get('status', STATUS_READY)
+    if status == STATUS_GENERATING:
+        try:
+            started = datetime.fromisoformat(str(item.get('generatedAt', '')).replace('Z', '+00:00'))
+            if (datetime.now(timezone.utc) - started).total_seconds() > BUILD_STALE_AFTER_S:
+                return STATUS_FAILED
+        except ValueError:
+            pass
+    return status
 
 
 def report_view(item):
@@ -436,7 +510,8 @@ def report_view(item):
         'dateFrom': filters.get('dateFrom', ''),
         'dateTo': filters.get('dateTo', ''),
     }
-    all_scope = is_all_scope(filters)
+    focus = item.get('focus', '')
+    all_scope = is_all_scope(filters, focus)
     view = {
         'id': item['reportId'],
         'programId': item['programId'],
@@ -446,10 +521,18 @@ def report_view(item):
         'scopeKey': item.get('scopeKey') or (ALL_SCOPE_KEY if all_scope else f'loc:{filters["locations"][0].lower()}'),
         'scopeLabel': item.get('scopeLabel') or scope_label(filters),
         'filters': filters,
+        'focus': focus,
+        # Versions made before async generation have no status: they are ready
+        'status': _effective_status(item),
+        # 'legacy' = made before the AI writer existed (not a failure, so no warning badge)
+        'analysis': item.get('analysis', 'legacy'),
+        'error': item.get('error', '') or ('Generation took too long. Try again.' if _effective_status(item) == STATUS_FAILED
+                                           and item.get('status') == STATUS_GENERATING else ''),
         'trigger': item.get('trigger', ''),
         'generatedBy': item.get('generatedBy', ''),
         'generatedAt': item.get('generatedAt', ''),
         'recordingCount': int(item.get('recordingCount', 0)),
+        'recordingIds': list(item.get('recordingIds') or []),
         'locations': list(item.get('locations', [])),
         'totalNeeds': int(item.get('totalNeeds', 0)),
         'criticalNeeds': int(item.get('criticalNeeds', 0)),
@@ -596,6 +679,10 @@ def _get_report_html(event, program_id, report_id):
         Key={'programId': program_id, 'sk': f'{REPORT_SK_PREFIX}{report_id}'}).get('Item')
     if not item:
         return error_response(404, 'Report not found', event)
+    status = item.get('status', STATUS_READY)
+    if status != STATUS_READY:
+        message = 'This report is still being written.' if status == STATUS_GENERATING else (item.get('error') or 'This report failed.')
+        return error_response(409, message, event)
     return create_response(200, read_s3_text(s3_client, BUCKET_NAME, item['s3Key']), event, content_type='text/html')
 
 
@@ -607,14 +694,16 @@ def _handle_api(event):
     program_id = params.get('programId', '')
 
     if resource == '/programs/{programId}/reports' and method == 'POST':
-        filters = parse_filters(parse_json_body(event))
+        body = parse_json_body(event)
+        filters = parse_filters(body)
         try:
-            report = generate_report(program_id, filters, generated_by=get_caller(event)['name'], trigger='manual')
+            report = generate_report(program_id, filters, generated_by=get_caller(event)['name'], trigger='manual',
+                                     focus=body.get('focus', ''))
         except LookupError as e:
             return error_response(404, str(e), event)
         except NoRecordingsError as e:
             return error_response(409, str(e), event)
-        return create_response(201, report, event)
+        return create_response(202, report, event)
 
     if resource == '/programs/{programId}/batches/{batchId}/complete' and method == 'POST':
         body = parse_json_body(event)
@@ -628,6 +717,15 @@ def _handle_api(event):
 
     if resource == '/programs/{programId}/reports' and method == 'GET':
         return create_response(200, {'reports': _sorted_reports(_query_reports(program_id))}, event)
+
+    if resource == '/programs/{programId}/reports/{reportId}/retry' and method == 'POST':
+        try:
+            report = retry_report(program_id, clean_text(params.get('reportId'), 64), get_caller(event)['name'])
+        except LookupError as e:
+            return error_response(404, str(e), event)
+        except NotRetryableError as e:
+            return error_response(409, str(e), event)
+        return create_response(202, report, event)
 
     if resource == '/programs/{programId}/reports/{reportId}' and method == 'GET':
         return _get_report_html(event, program_id, params.get('reportId', ''))
@@ -669,6 +767,8 @@ def lambda_handler(event, context):
     try:
         if is_preflight(event):
             return create_response(200, {}, event)
+        if event.get('mode') == 'buildReport':
+            return build_report(event.get('programId', ''), event.get('reportId', ''))
         return _handle_api(event) if is_api else _handle_pipeline(event)
     except ValueError as e:
         if is_api:

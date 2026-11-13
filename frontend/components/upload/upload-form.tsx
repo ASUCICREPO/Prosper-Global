@@ -8,6 +8,8 @@
  * upload creates it). The optional location applies to the whole upload batch; when
  * blank, the location of each recording is detected from the interview.
  * All files in one submit share a batch id → one report version for the batch.
+ * Interview date: optional, per file in the table. Upload date: today, recorded
+ * automatically (shown read-only) — it is what report date filters use.
  * The uploader is the signed-in Cognito user (recorded server-side from the token).
  * One file → its recording page; several → the program page.
  */
@@ -28,23 +30,29 @@ import { errorMessage } from '@/lib/api-client';
 import { SUPPORTED_LANGUAGES, languageLabel, type SupportedLanguage } from '@/lib/constants/pipeline';
 import { normaliseProgramName } from '@/lib/services/programs';
 import { completeUploadBatch } from '@/lib/services/reports';
-import { newBatchId, startPipeline, uploadRecording } from '@/lib/services/uploads';
+import { newBatchId, startPipelineSafely, uploadRecording } from '@/lib/services/uploads';
 import { cn, formatBytes } from '@/lib/utils';
+import { programHref, recordingHref } from '@/lib/routes';
 
-type FileStatus = 'ready' | 'uploading' | 'done' | 'failed' | 'invalid';
+type FileStatus = 'ready' | 'uploading' | 'done' | 'not-started' | 'failed' | 'invalid';
 interface QueuedFile {
   key: string;
   file: File;
   status: FileStatus;
   error?: string;
+  /** Set once the file is stored, so a 'not-started' row can link to its page */
+  recordingId?: string;
+  /** Optional interview date for this file */
+  date: string;
 }
 
 const isAudio = (f: File) => f.type.startsWith('audio/');
 
-const STATUS_PILL: Record<FileStatus, { label: string; variant: 'muted' | 'default' | 'success' | 'destructive' }> = {
+const STATUS_PILL: Record<FileStatus, { label: string; variant: 'muted' | 'default' | 'success' | 'warning' | 'destructive' }> = {
   ready: { label: 'Ready', variant: 'muted' },
   uploading: { label: 'Uploading…', variant: 'default' },
   done: { label: 'Processing', variant: 'success' },
+  'not-started': { label: 'Uploaded · not started', variant: 'warning' },
   failed: { label: 'Failed', variant: 'destructive' },
   invalid: { label: "Can't upload", variant: 'destructive' },
 };
@@ -87,7 +95,7 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [location, setLocation] = useState('');
   const [language, setLanguage] = useState<SupportedLanguage | ''>('');
-  const [date, setDate] = useState('');
+  const today = useMemo(() => new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }), []);
   const [notes, setNotes] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -123,14 +131,18 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
       key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 7)}`,
       file,
       status: isAudio(file) ? 'ready' : 'invalid',
-      error: isAudio(file) ? undefined : `Not an audio file we accept (${file.name.split('.').pop() || file.type || 'unknown'}). Use MP3, WAV, M4A, AAC, OGG or FLAC.`,
+      date: '',
+      error: isAudio(file)
+        ? undefined
+        : `Not an audio file we accept (${file.name.split('.').pop() || file.type || 'unknown'}). Use MP3, WAV, M4A, AAC, OGG or FLAC.`,
     }));
     setQueue((prev) => [...prev, ...added]);
   };
 
   const removeFile = (key: string) => setQueue((prev) => prev.filter((q) => q.key !== key));
-  const setStatus = (key: string, status: FileStatus, error?: string) =>
-    setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, status, error } : q)));
+  const setFileDate = (key: string, value: string) => setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, date: value } : q)));
+  const setStatus = (key: string, status: FileStatus, error?: string, recordingId?: string) =>
+    setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, status, error, recordingId: recordingId ?? q.recordingId } : q)));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -144,11 +156,9 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
     setUploading(true);
     setProgress(0);
     // Location is optional and applies to the whole batch; blank → detected per interview.
-    // Interview date is optional; blank → the upload date is used for date filters.
     const metadata = {
       ...(location.trim() ? { location: location.trim() } : {}),
       language: language || undefined,
-      ...(date ? { date } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
     };
 
@@ -160,19 +170,30 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
     const ids: string[] = [];
     let uploadedProgramId = program?.id ?? '';
     const failures: string[] = [];
+    const notStarted: string[] = [];
     const toSend = ready;
     for (const [i, q] of toSend.entries()) {
       setStatus(q.key, 'uploading');
+      let recordingId = '';
       try {
-        const { recordingId, programId } = await uploadRecording(q.file, name, metadata, batchId);
-        uploadedProgramId = programId;
-        await startPipeline(recordingId);
-        ids.push(recordingId); // only recordings that are actually processing count toward the batch
-        setStatus(q.key, 'done');
+        const uploaded = await uploadRecording(q.file, name, { ...metadata, ...(q.date ? { date: q.date } : {}) }, batchId);
+        recordingId = uploaded.recordingId;
+        uploadedProgramId = uploaded.programId;
       } catch (err) {
         const message = errorMessage(err, 'Upload failed');
         failures.push(`${q.file.name}: ${message}`);
         setStatus(q.key, 'failed', message);
+        setProgress(((i + 1) / toSend.length) * 100);
+        continue;
+      }
+      // The file is stored. A lost reply here must not be reported as a failed upload:
+      // startPipelineSafely checks whether processing started anyway.
+      if (await startPipelineSafely(recordingId)) {
+        ids.push(recordingId); // only recordings that are actually processing count toward the batch
+        setStatus(q.key, 'done', undefined, recordingId);
+      } else {
+        notStarted.push(recordingId);
+        setStatus(q.key, 'not-started', 'Uploaded, but processing didn’t start. Open the file to start it.', recordingId);
       }
       setProgress(((i + 1) / toSend.length) * 100);
     }
@@ -188,15 +209,20 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
     }
     setUploading(false);
 
+    if (notStarted.length) {
+      toast.warning(`${notStarted.length} file${notStarted.length === 1 ? '' : 's'} uploaded but not started`, {
+        description: 'They are saved. Open each one from the list and choose “Start processing”.',
+      });
+    }
     if (ids.length === 0) {
-      toast.error('Upload failed', { description: failures[0] });
+      if (!notStarted.length) toast.error('Upload failed', { description: failures[0] });
       return;
     }
     if (failures.length) toast.warning(`${failures.length} file(s) failed`, { description: failures.join('\n') });
     toast.success(ids.length === 1 ? 'Upload complete — processing started' : `${ids.length} files uploaded — processing started`, {
       description: 'One summary report version is created when all of them have finished.',
     });
-    router.push(ids.length === 1 && toSend.length === 1 ? `/recordings/${ids[0]}` : `/programs/${uploadedProgramId}`);
+    router.push(ids.length === 1 && toSend.length === 1 ? recordingHref(ids[0]) : programHref(uploadedProgramId));
   };
 
   return (
@@ -253,7 +279,9 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
           <Upload className="size-5" aria-hidden="true" />
         </span>
         <p className="text-base font-semibold">Drag audio files here</p>
-        <p className="mt-1.5 text-[13px] text-muted-foreground">MP3, WAV, M4A, AAC, OGG or FLAC · one conversation per file · long recordings supported</p>
+        <p className="mt-1.5 text-[13px] text-muted-foreground">
+          MP3, WAV, M4A, AAC, OGG or FLAC · one conversation per file · long recordings supported
+        </p>
         <Button type="button" className="mt-5" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
           Browse files
         </Button>
@@ -280,7 +308,10 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
               data-testid="upload-program-input"
             />
             <p className={cn('mt-1 text-xs', programError ? 'text-destructive' : 'text-muted-foreground')}>
-              {programError ?? (isNewProgram ? 'New program — it will be created with this upload.' : 'Recordings with the same program name are reported together.')}
+              {programError ??
+                (isNewProgram
+                  ? 'New program — it will be created with this upload.'
+                  : 'Recordings with the same program name are reported together.')}
             </p>
           </div>
           <div>
@@ -297,12 +328,19 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
               data-testid="upload-location-input"
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              {location.trim() ? 'Applies to every file in this upload.' : 'Leave blank to detect the location from what is said in each recording.'}
+              {location.trim()
+                ? 'Applies to every file in this upload.'
+                : 'Leave blank to detect the location from what is said in each recording.'}
             </p>
           </div>
           <div>
             <Label htmlFor="language">Language spoken</Label>
-            <Select id="language" value={language} onChange={(e) => setLanguage(e.target.value as SupportedLanguage | '')} data-testid="upload-language-select">
+            <Select
+              id="language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as SupportedLanguage | '')}
+              data-testid="upload-language-select"
+            >
               <option value="">Detect automatically</option>
               {SUPPORTED_LANGUAGES.map((lang) => (
                 <option key={lang.value} value={lang.value}>
@@ -312,12 +350,21 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
             </Select>
           </div>
           <div>
-            <Label htmlFor="interview-date">Interview date</Label>
-            <Input id="interview-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="upload-date-input" />
+            <Label htmlFor="upload-date">Upload date</Label>
+            <Input id="upload-date" value={today} readOnly disabled data-testid="upload-date-input" />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Recorded automatically. Set each recording&apos;s interview date in the table below.
+            </p>
           </div>
           <div className="md:col-span-2">
             <Label htmlFor="notes">Notes</Label>
-            <Textarea id="notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional notes about the interviews…" />
+            <Textarea
+              id="notes"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional notes about the interviews…"
+            />
           </div>
         </div>
       </section>
@@ -333,10 +380,11 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
             </p>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-sm">
+            <table className="w-full min-w-[680px] text-sm">
               <thead>
                 <tr className="border-b text-left text-xs font-semibold tracking-[0.04em] text-muted-foreground uppercase">
                   <th className="py-3 pr-3 pl-5">File</th>
+                  <th className="px-3 py-3">Interview date</th>
                   <th className="px-3 py-3">Size</th>
                   <th className="px-3 py-3">Status</th>
                   <th className="py-3 pr-5 pl-3">
@@ -354,9 +402,28 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
                           {q.file.name}
                         </p>
                         {q.error && (
-                          <p className="mt-1 flex gap-1.5 text-xs text-destructive">
+                          <p className={cn('mt-1 flex gap-1.5 text-xs', q.status === 'not-started' ? 'text-warning' : 'text-destructive')}>
                             <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" /> {q.error}
+                            {q.status === 'not-started' && q.recordingId && (
+                              <Link href={recordingHref(q.recordingId)} className="font-medium underline">
+                                Open
+                              </Link>
+                            )}
                           </p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {q.status === 'invalid' ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <Input
+                            type="date"
+                            value={q.date}
+                            onChange={(e) => setFileDate(q.key, e.target.value)}
+                            disabled={q.status !== 'ready' || uploading}
+                            className="h-9 w-40"
+                            aria-label={`Interview date for ${q.file.name}`}
+                          />
                         )}
                       </td>
                       <td className="px-3 py-3.5 whitespace-nowrap text-muted-foreground">{formatBytes(q.file.size)}</td>
@@ -407,7 +474,7 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
           </p>
           <div className="flex gap-2.5">
             <Button type="button" variant="outline" asChild>
-              <Link href={initialProgramId ? `/programs/${initialProgramId}` : '/programs'}>Cancel</Link>
+              <Link href={initialProgramId ? programHref(initialProgramId) : '/programs'}>Cancel</Link>
             </Button>
             <Button type="submit" disabled={uploading || ready.length === 0} data-testid="upload-submit-btn">
               {uploading && <Loader2 className="animate-spin" />}
@@ -423,7 +490,10 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
             <li>Program: {program?.name ?? (programName.trim() || '—')}</li>
             <li>Location: {location.trim() || 'detected from the interview'}</li>
             <li>Language: {language ? languageLabel(language) : 'detected automatically'}</li>
-            <li>Interview date: {date || 'upload date'}</li>
+            <li>
+              Interview date: {queue.some((q) => q.date) ? 'per file, as set in the table' : 'not set'} · upload date ({today}) recorded
+              automatically
+            </li>
             <li>Uploaded by: {user?.displayName ?? 'you'} (from your sign-in)</li>
             <li>Personal information is removed automatically before any report is written.</li>
           </ul>

@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils';
 export default function ReportList() {
   const { data: programs } = usePrograms();
   const [programId, setProgramId] = useState('');
-  const [location, setLocation] = useState('*');   // '*' any, '' all-locations reports, else a location
+  const [location, setLocation] = useState('*'); // '*' any, '' all-locations reports, else a location
   const [latestOnly, setLatestOnly] = useState(true);
   const { reports, isLoading, error, refresh } = useAllReports({ programId: programId || undefined });
 
@@ -77,7 +77,12 @@ export default function ReportList() {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
           <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
-            <input type="checkbox" checked={latestOnly} onChange={(e) => setLatestOnly(e.target.checked)} className="size-4 accent-primary" />
+            <input
+              type="checkbox"
+              checked={latestOnly}
+              onChange={(e) => setLatestOnly(e.target.checked)}
+              className="size-4 accent-primary"
+            />
             Latest versions only
           </label>
           <Button variant="outline" size="sm" onClick={refresh} disabled={isLoading} data-testid="reports-refresh-btn">
@@ -120,7 +125,7 @@ export default function ReportList() {
           <p className="mb-2 text-xs text-muted-foreground">
             {visible.length} report{visible.length === 1 ? '' : 's'}
           </p>
-          <ReportVersionsTable reports={visible} showProgram latestIds={latestIds} />
+          <ReportVersionsTable reports={visible} showProgram latestIds={latestIds} onChanged={() => void refresh()} />
         </>
       )}
     </div>

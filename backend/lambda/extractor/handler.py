@@ -1,6 +1,7 @@
 ﻿"""Extractor Lambda — Claude extracts structured needs-assessment data from the redacted transcript."""
 
 import os
+import re
 
 import boto3
 
@@ -29,7 +30,7 @@ SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
 EXTRACTION_PROMPT = """Analyze this humanitarian needs assessment interview transcript and extract structured data in JSON format with these fields:
 {
   "summary": "string - 2-3 sentence plain-language summary of what participants describe",
-  "location": "string - the ONE place this interview was conducted in or is about (e.g. village/town/district, country), as specific as the transcript allows; empty string if it cannot be determined",
+  "location": "string - the ONE place this interview took place, as a short name: 'Town, Region, Country' (e.g. 'Uribia, La Guajira, Colombia', or 'Near Uribia, La Guajira, Colombia'). Use only place names said in the transcript. Do NOT describe the site (camps, settlements, buildings, roads, borders, landmarks), do NOT use parentheses, and do NOT guess or hedge ('likely', 'possibly', 'undisclosed', 'unspecified'). If only the country is clearly stated, give just the country; if no place is named, use an empty string",
   "needs": [{
     "category": "string (one of: food, water, shelter, health, education, protection, livelihood)",
     "severity": "string (one of: critical, high, medium, low)",
@@ -55,6 +56,22 @@ Transcript:
 """
 
 
+MAX_LOCATION_CHARS = 80
+_HEDGE = re.compile(r'\b(?:likely|probably|possibly|presumably|perhaps|maybe)\b(?:\s+in\b)?', re.IGNORECASE)
+_VAGUE = re.compile(r'\b(?:unspecified|undisclosed|unknown|unnamed|not specified|not stated|not mentioned)\b', re.IGNORECASE)
+
+
+def clean_location(raw):
+    """Keep only place names: 'Near Uribia, La Guajira, Colombia'. Drops parenthetical
+    descriptions, hedging words and vague parts ('Unspecified settlement…'); '' if nothing is left."""
+    text = raw if isinstance(raw, str) else ''
+    text = re.sub(r'\([^)]*\)', '', text)
+    text = _HEDGE.sub('', text)
+    parts = [' '.join(p.split()) for p in text.split(',')]
+    parts = [p.strip(' .;:-') for p in parts if p.strip(' .;:-') and not _VAGUE.search(p)]
+    return ', '.join(parts)[:MAX_LOCATION_CHARS].strip(' ,')
+
+
 def _max_severity(needs):
     return max((n.get('severity', 'low') for n in needs), key=lambda s: SEVERITY_ORDER.get(s, 0), default='low')
 
@@ -70,8 +87,8 @@ def lambda_handler(event, context):
         extracted = parse_model_json(converse_text(bedrock_client, CLAUDE_MODEL_ID, EXTRACTION_PROMPT + transcript))
 
         needs = extracted.get('needs', [])
-        location = extracted.get('location') if isinstance(extracted.get('location'), str) else ''
-        location = location.strip()[:200]
+        location = clean_location(extracted.get('location'))
+        extracted['location'] = location
         max_severity = _max_severity(needs)
 
         extracted_key = f'work/{assessment_id}/extracted.json'

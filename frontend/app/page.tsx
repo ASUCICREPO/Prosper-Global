@@ -1,5 +1,11 @@
-import { redirect } from 'next/navigation';
+'use client';
 
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+
+/** / → /programs (client-side, so it works in the static export). */
 export default function HomePage() {
-  redirect('/programs');
+  const router = useRouter();
+  useEffect(() => router.replace('/programs/'), [router]);
+  return null;
 }

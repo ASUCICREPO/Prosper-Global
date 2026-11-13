@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lambda' / '_common' / 'python'))
+sys.path.insert(0, str(ROOT / 'lambda' / 'report-generator'))  # writer.py, render.py
 os.environ['ALLOWED_ORIGINS'] = 'http://localhost:3000,https://app.example.com'
 
 sys.modules.setdefault('boto3', MagicMock())
@@ -196,14 +197,17 @@ class ReportAggregationTests(unittest.TestCase):
         self.assertEqual(agg['overall']['severities']['critical'], 1)
         self.assertEqual(agg['overall']['demographics']['children'], 3)
 
-        html_out = self.rg._build_html({'name': 'Q4 <Program>'}, {
+        # Figures-only rendering (no written analysis)
+        html_out = self.rg.render.build_html({'name': 'Q4 <Program>'}, {
             'version': 2, 'scopeLabel': 'All locations', 'reportId': 'r', 'trigger': 'manual',
-            'generatedAtLabel': 'now'}, agg)
+            'generatedAtLabel': 'now'}, agg, None, self.rg.recording_location, self.rg.recording_date, self.rg.upload_date)
         self.assertIn('Q4 &lt;Program&gt;', html_out)
         self.assertIn('&lt;b&gt;x&lt;/b&gt;.mp3', html_out)
         self.assertNotIn('<b>x</b>', html_out)
-        self.assertIn('Mobile clinic', html_out)  # recommendations are now included
-        self.assertIn('Version 2', html_out)
+        self.assertIn('Mobile clinic', html_out)
+        self.assertIn('Consultation report v2', html_out)
+        self.assertIn('2 of 3', html_out)  # food raised in 2 of 3 interviews (Figure 1)
+        self.assertIn('2 locations (Bukavu, Goma). Each', html_out)
 
     def test_no_processed_recordings(self):
         self.rg._load_extracted = lambda rs: []

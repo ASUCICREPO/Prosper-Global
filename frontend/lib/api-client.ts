@@ -3,7 +3,10 @@
  *
  * - Sends the signed-in user's Cognito ID token (API Gateway Cognito authorizer)
  * - 30s timeout per attempt
- * - Retries network errors and 5xx with exponential backoff (never 4xx)
+ * - Retries network errors and 5xx with exponential backoff (never 4xx) — but only for
+ *   requests that are safe to repeat: GETs, and POSTs marked { retry: true }.
+ *   Decision: no automatic retry for other POSTs | a lost reply does not mean the request
+ *   failed; repeating it created duplicates (3 pipeline runs per file, duplicate versions).
  * - Throws ApiError (an Error with `status`) carrying a user-friendly message
  */
 
@@ -48,10 +51,10 @@ async function readErrorMessage(response: Response): Promise<string> {
 }
 
 /** fetch() with timeout + retry. Returns only successful responses. */
-export async function fetchWithRetry(url: string, init: RequestInit = {}): Promise<Response> {
+export async function fetchWithRetry(url: string, init: RequestInit = {}, attempts = MAX_ATTEMPTS): Promise<Response> {
   let lastError = new ApiError('Unknown error');
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
@@ -75,7 +78,7 @@ export async function fetchWithRetry(url: string, init: RequestInit = {}): Promi
       clearTimeout(timeoutId);
     }
 
-    if (attempt < MAX_ATTEMPTS - 1) {
+    if (attempt < attempts - 1) {
       await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
     }
   }
@@ -90,19 +93,29 @@ async function authHeaders(): Promise<Record<string, string>> {
   return { Authorization: token };
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export interface RequestOptions {
+  /** The server treats repeats as one request (idempotent), so retrying is safe. */
+  retry?: boolean;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
   const headers = await authHeaders();
-  const response = await fetchWithRetry(getApiEndpoint(path), {
-    method,
-    headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const safeToRepeat = method === 'GET' || options.retry === true;
+  const response = await fetchWithRetry(
+    getApiEndpoint(path),
+    {
+      method,
+      headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    safeToRepeat ? MAX_ATTEMPTS : 1,
+  );
   return (await response.json()) as T;
 }
 
 export const apiClient = {
   get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body: unknown) => request<T>('POST', path, body),
+  post: <T>(path: string, body: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
   /** GET a non-JSON body (e.g. report HTML). */
   getText: async (path: string) => (await fetchWithRetry(getApiEndpoint(path), { headers: await authHeaders() })).text(),
 };

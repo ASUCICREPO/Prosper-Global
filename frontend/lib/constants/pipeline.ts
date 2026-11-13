@@ -27,7 +27,7 @@ export const STAGE_COPY: Record<PipelineStageName, { title: string; short: strin
   Transcribe: { title: 'Transcribe', short: 'Transcribing', running: 'Converting speech to text…', done: 'Speech converted to text' },
   Translate: { title: 'Translate', short: 'Translating', running: 'Translating to English…', done: 'Translated to English' },
   Redact: { title: 'Anonymize', short: 'Anonymizing', running: 'Removing personal information…', done: 'Personal information removed' },
-  Extract: { title: 'Report', short: 'Analysing', running: 'Identifying needs and urgent issues…', done: 'Needs identified' },
+  Extract: { title: 'Analyze', short: 'Analysing', running: 'Identifying needs and urgent issues…', done: 'Needs identified' },
   Report: { title: 'Summary report', short: 'Waiting for upload', running: 'Waiting for the rest of the upload…', done: 'In the summary report' },
 };
 
@@ -39,7 +39,7 @@ export const DESIGN_STEPS = [
   { stage: 'Transcribe', title: 'Transcribe', tool: 'Amazon Transcribe · Whisper fallback' },
   { stage: 'Translate', title: 'Translate', tool: 'Translated to English' },
   { stage: 'Redact', title: 'Anonymize', tool: 'Comprehend · rules · Claude checks' },
-  { stage: 'Extract', title: 'Report', tool: 'One report per file' },
+  { stage: 'Extract', title: 'Analyze', tool: 'Notes for the summary report' },
   { stage: 'Report', title: 'Summary report', tool: 'Across files · one version per upload' },
 ] as const satisfies readonly { stage: PipelineStageName; title: string; tool: string }[];
 

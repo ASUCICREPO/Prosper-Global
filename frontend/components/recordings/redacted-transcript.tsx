@@ -1,13 +1,14 @@
 'use client';
 
 /**
- * RedactedTranscript — Figma "07 File transcript" tab: identifiers removed per
- * check, then the anonymized transcript with redaction tokens shown as chips.
+ * RedactedTranscript — the recording page's main content (Figma "07 File transcript"):
+ * identifiers removed per check, then the anonymized transcript with redaction tokens
+ * shown as chips, with Copy and Download.
  */
 
 import { Fragment, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Copy, Loader2, Lock } from 'lucide-react';
+import { Copy, Download, Loader2, Lock } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { errorMessage } from '@/lib/api-client';
@@ -47,7 +48,24 @@ function TranscriptText({ text }: { text: string }) {
   );
 }
 
-export default function RedactedTranscript({ recordingId, analysis }: { recordingId: string; analysis?: RecordingAnalysis | null }) {
+function downloadText(text: string, fileName: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${fileName.replace(/\.[^.]+$/, '') || 'recording'}-transcript-anonymized.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+export default function RedactedTranscript({
+  recordingId,
+  fileName,
+  analysis,
+}: {
+  recordingId: string;
+  fileName: string;
+  analysis?: RecordingAnalysis | null;
+}) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,9 +128,14 @@ export default function RedactedTranscript({ recordingId, analysis }: { recordin
             <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
               <Lock className="size-3.5" aria-hidden="true" /> The original audio and untranslated transcript are restricted to data protection reviewers.
             </p>
-            <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(text).then(() => toast.success('Transcript copied'))}>
-              <Copy /> Copy
-            </Button>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(text).then(() => toast.success('Transcript copied'))}>
+                <Copy /> Copy
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => downloadText(text, fileName)} data-testid="download-transcript-btn">
+                <Download /> Download
+              </Button>
+            </div>
           </div>
         </>
       )}

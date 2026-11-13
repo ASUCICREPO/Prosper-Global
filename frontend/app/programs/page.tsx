@@ -22,6 +22,7 @@ import { usePrograms } from '@/hooks/use-programs';
 import { languageLabel } from '@/lib/constants/pipeline';
 import { formatDayRange } from '@/lib/utils';
 import type { Program } from '@/types';
+import { programHref } from '@/lib/routes';
 
 /** Summary report state for the list (Figma: Waiting for files / Ready to generate / Ready). */
 function summaryReportState(p: Program): { label: string; variant: 'success' | 'muted' | 'default' | 'destructive' } {
@@ -96,7 +97,7 @@ export default function ProgramsPage() {
                   return (
                     <tr key={p.id} className="border-b border-muted last:border-b-0 hover:bg-subtle" data-testid={`program-row-${p.id}`}>
                       <td className="max-w-80 py-4 pr-3 pl-4">
-                        <Link href={`/programs/${p.id}`} className="font-semibold text-primary hover:underline">
+                        <Link href={programHref(p.id)} className="font-semibold text-primary hover:underline">
                           {p.name}
                         </Link>
                         <p className="mt-0.5 text-[13px] text-muted-foreground">
