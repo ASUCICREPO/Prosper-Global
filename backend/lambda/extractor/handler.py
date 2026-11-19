@@ -1,197 +1,118 @@
-"""Extractor Lambda — Claude extracts structured needs assessment data."""
+﻿"""Extractor Lambda — Claude extracts structured needs-assessment data from the redacted transcript."""
 
-import json
-import logging
 import os
+import re
 
 import boto3
 
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+from common import (
+    DEFAULT_CLAUDE_MODEL_ID,
+    converse_text,
+    log_error,
+    log_info,
+    parse_model_json,
+    read_s3_text,
+    require_assessment_id,
+    set_assessment_status,
+    write_s3_json,
+)
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0')
-ALLOWED_ORIGINS = os.environ.get('ALLOWED_ORIGINS', 'http://localhost:3000')
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
 bedrock_client = boto3.client('bedrock-runtime')
 dynamodb = boto3.resource('dynamodb')
 
-CORS_HEADERS = {
-    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.split(',')[0] if ALLOWED_ORIGINS else '*',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
-    'Access-Control-Allow-Methods': 'OPTIONS,POST,GET',
-}
-
 SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
 
+EXTRACTION_PROMPT = """Analyze this humanitarian needs assessment interview transcript and extract structured data in JSON format with these fields:
+{
+  "summary": "string - 2-3 sentence plain-language summary of what participants describe",
+  "location": "string - the ONE place this interview took place, as a short name: 'Town, Region, Country' (e.g. 'Uribia, La Guajira, Colombia', or 'Near Uribia, La Guajira, Colombia'). Use only place names said in the transcript. Do NOT describe the site (camps, settlements, buildings, roads, borders, landmarks), do NOT use parentheses, and do NOT guess or hedge ('likely', 'possibly', 'undisclosed', 'unspecified'). If only the country is clearly stated, give just the country; if no place is named, use an empty string",
+  "needs": [{
+    "category": "string (one of: food, water, shelter, health, education, protection, livelihood)",
+    "severity": "string (one of: critical, high, medium, low)",
+    "description": "string - brief description of the need",
+    "affectedPopulation": "string - who is affected",
+    "quote": "string - one short verbatim quote from the transcript supporting this need, or empty string"
+  }],
+  "demographics": {
+    "totalMentioned": "number",
+    "children": "number",
+    "women": "number",
+    "elderly": "number",
+    "disabled": "number"
+  },
+  "urgentIssues": ["string - list of urgent issues"],
+  "recommendations": ["string - list of recommendations"],
+  "keyQuotes": ["string - key quotes from the transcript"]
+}
 
-def _extract_assessment_id(event):
-    """Extract assessmentId from Step Functions or API Gateway event formats."""
-    # Direct dict (Step Functions chaining)
-    assessment_id = event.get('assessmentId')
-    if assessment_id:
-        return assessment_id
+Return ONLY the JSON object, no other text.
 
-    # API Gateway response format — body as string
-    body = event.get('body', '{}')
-    if isinstance(body, str):
-        try:
-            parsed = json.loads(body)
-            assessment_id = parsed.get('assessmentId')
-            if assessment_id:
-                return assessment_id
-        except (json.JSONDecodeError, TypeError):
-            pass
+Transcript:
+"""
 
-    # API Gateway response format — body as dict
-    if isinstance(body, dict):
-        assessment_id = body.get('assessmentId')
-        if assessment_id:
-            return assessment_id
 
-    return None
+MAX_LOCATION_CHARS = 80
+_HEDGE = re.compile(r'\b(?:likely|probably|possibly|presumably|perhaps|maybe)\b(?:\s+in\b)?', re.IGNORECASE)
+_VAGUE = re.compile(r'\b(?:unspecified|undisclosed|unknown|unnamed|not specified|not stated|not mentioned)\b', re.IGNORECASE)
+
+
+def clean_location(raw):
+    """Keep only place names: 'Near Uribia, La Guajira, Colombia'. Drops parenthetical
+    descriptions, hedging words and vague parts ('Unspecified settlement…'); '' if nothing is left."""
+    text = raw if isinstance(raw, str) else ''
+    text = re.sub(r'\([^)]*\)', '', text)
+    text = _HEDGE.sub('', text)
+    parts = [' '.join(p.split()) for p in text.split(',')]
+    parts = [p.strip(' .;:-') for p in parts if p.strip(' .;:-') and not _VAGUE.search(p)]
+    return ', '.join(parts)[:MAX_LOCATION_CHARS].strip(' ,')
+
+
+def _max_severity(needs):
+    return max((n.get('severity', 'low') for n in needs), key=lambda s: SEVERITY_ORDER.get(s, 0), default='low')
 
 
 def lambda_handler(event, context):
-    """Extract structured needs assessment data from redacted transcript using Claude."""
-    logger.info(json.dumps({'message': 'Extractor invoked', 'event_keys': list(event.keys())}))
-
+    """Extract needs, demographics, urgent issues and quotes; store as JSON in S3."""
     try:
-        assessment_id = _extract_assessment_id(event)
-        redacted_s3_key = event.get('redactedS3Key', '')
+        assessment_id = require_assessment_id(event)
+        redacted_key = event.get('redactedS3Key', '')
+        log_info('Starting insight extraction', assessmentId=assessment_id, redactedS3Key=redacted_key)
 
-        if not assessment_id:
-            logger.error(json.dumps({'message': 'Missing assessmentId in event'}))
-            raise ValueError('Missing assessmentId')
+        transcript = read_s3_text(s3_client, BUCKET_NAME, redacted_key)
+        extracted = parse_model_json(converse_text(bedrock_client, CLAUDE_MODEL_ID, EXTRACTION_PROMPT + transcript))
 
-        logger.info(json.dumps({
-            'message': 'Starting insight extraction',
-            'assessmentId': assessment_id,
-            'redactedS3Key': redacted_s3_key,
-        }))
+        needs = extracted.get('needs', [])
+        location = clean_location(extracted.get('location'))
+        extracted['location'] = location
+        max_severity = _max_severity(needs)
 
-        # Read redacted text from S3
-        obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=redacted_s3_key)
-        redacted_text = obj['Body'].read().decode('utf-8')
-
-        # Build extraction prompt for Claude
-        prompt = (
-            'Analyze this humanitarian needs assessment interview transcript and extract '
-            'structured data in JSON format with these fields:\n'
-            '{\n'
-            '  "location": "string — geographic location of the assessment",\n'
-            '  "needs": [{\n'
-            '    "category": "string (one of: food, water, shelter, health, education, protection, livelihood)",\n'
-            '    "severity": "string (one of: critical, high, medium, low)",\n'
-            '    "description": "string — brief description of the need",\n'
-            '    "affectedPopulation": "string — who is affected"\n'
-            '  }],\n'
-            '  "demographics": {\n'
-            '    "totalMentioned": "number",\n'
-            '    "children": "number",\n'
-            '    "women": "number",\n'
-            '    "elderly": "number",\n'
-            '    "disabled": "number"\n'
-            '  },\n'
-            '  "urgentIssues": ["string — list of urgent issues"],\n'
-            '  "recommendations": ["string — list of recommendations"],\n'
-            '  "keyQuotes": ["string — key quotes from the transcript"]\n'
-            '}\n\n'
-            'Return ONLY the JSON object, no other text.\n\n'
-            f'Transcript:\n{redacted_text}'
-        )
-
-        # Invoke Claude via Bedrock Converse API
-        response = bedrock_client.converse(
-            modelId=CLAUDE_MODEL_ID,
-            messages=[{
-                'role': 'user',
-                'content': [{'text': prompt}],
-            }],
-            inferenceConfig={
-                'maxTokens': 4096,
-                'temperature': 0,
-            },
-        )
-
-        response_text = response['output']['message']['content'][0]['text']
-
-        # Strip markdown code fences if present
-        cleaned = response_text.strip()
-        if cleaned.startswith('```'):
-            first_newline = cleaned.find('\n')
-            if first_newline != -1:
-                cleaned = cleaned[first_newline + 1:]
-            if cleaned.endswith('```'):
-                cleaned = cleaned[:-3]
-            cleaned = cleaned.strip()
-
-        parsed = json.loads(cleaned)
-
-        needs = parsed.get('needs', [])
-
-        logger.info(json.dumps({
-            'message': 'Extraction complete',
-            'assessmentId': assessment_id,
-            'location': parsed.get('location', ''),
-            'needCount': len(needs),
-        }))
-
-        # Store extracted JSON in S3
         extracted_key = f'work/{assessment_id}/extracted.json'
-        s3_client.put_object(
-            Bucket=BUCKET_NAME,
-            Key=extracted_key,
-            Body=json.dumps(parsed, indent=2).encode('utf-8'),
-            ContentType='application/json',
-        )
+        write_s3_json(s3_client, BUCKET_NAME, extracted_key, extracted)
 
-        # Determine max severity across all identified needs
-        max_severity = 'low'
-        max_severity_rank = 0
-        for need in needs:
-            rank = SEVERITY_ORDER.get(need.get('severity', 'low'), 0)
-            if rank > max_severity_rank:
-                max_severity_rank = rank
-                max_severity = need.get('severity', 'low')
-
-        # Update DynamoDB assessment record with extracted fields
         if ASSESSMENTS_TABLE:
-            table = dynamodb.Table(ASSESSMENTS_TABLE)
-            need_categories = list(set(n.get('category', '') for n in needs))
-            table.update_item(
-                Key={'assessmentId': assessment_id},
-                UpdateExpression=(
-                    'SET #s = :s, extractedLocation = :loc, '
-                    'needCategories = :cats, maxSeverity = :sev, needCount = :nc'
-                ),
-                ExpressionAttributeNames={'#s': 'status'},
-                ExpressionAttributeValues={
-                    ':s': 'extracted',
-                    ':loc': parsed.get('location', ''),
-                    ':cats': need_categories,
-                    ':sev': max_severity,
-                    ':nc': len(needs),
-                },
+            set_assessment_status(
+                dynamodb.Table(ASSESSMENTS_TABLE),
+                assessment_id,
+                'extracted',
+                extractedLocation=location,
+                needCategories=sorted({n.get('category', '') for n in needs}),
+                maxSeverity=max_severity,
+                needCount=len(needs),
             )
 
-        logger.info(json.dumps({
-            'message': 'Assessment record updated',
-            'assessmentId': assessment_id,
-            'extractedS3Key': extracted_key,
-            'location': parsed.get('location', ''),
-            'needCount': len(needs),
-            'maxSeverity': max_severity,
-        }))
-
+        log_info('Extraction complete', assessmentId=assessment_id, extractedS3Key=extracted_key,
+                 location=location, needCount=len(needs), maxSeverity=max_severity)
         return {
             'assessmentId': assessment_id,
             'extractedS3Key': extracted_key,
-            'location': parsed.get('location', ''),
+            'location': location,
             'needCount': len(needs),
         }
     except Exception as e:
-        logger.error(json.dumps({'message': 'Extraction failed', 'error': str(e)}))
+        log_error('Extraction failed', error=str(e))
         raise

@@ -1,40 +1,33 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Serif } from 'next/font/google';
+import { Toaster } from 'sonner';
 import './globals.css';
 
-import ConfigureAmplifyClientSide from '@/lib/amplify-config';
 import AuthProvider from '@/components/auth/auth-provider';
 import MainLayout from '@/components/layout/main-layout';
+import { ErrorBoundary } from '@/components/shared/error-boundary';
 
-const geistSans = Geist({
-  variable: '--font-geist-sans',
-  subsets: ['latin'],
-});
-
-const geistMono = Geist_Mono({
-  variable: '--font-geist-mono',
-  subsets: ['latin'],
-});
+// Figma typography: IBM Plex Sans (UI), Plex Mono (file names, counts), Plex Serif (quotes, report titles)
+const plexSans = IBM_Plex_Sans({ variable: '--font-plex-sans', subsets: ['latin'], weight: ['400', '500', '600', '700'] });
+const plexMono = IBM_Plex_Mono({ variable: '--font-plex-mono', subsets: ['latin'], weight: ['400', '500'] });
+const plexSerif = IBM_Plex_Serif({ variable: '--font-plex-serif', subsets: ['latin'], weight: ['400', '600'] });
 
 export const metadata: Metadata = {
-  title: 'ACoRN Dashboard',
+  title: 'ACoRN',
   description: 'Automated Community-based Rapid Needs assessment pipeline',
+  icons: { icon: '/acorn-logo.svg' },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
-        <ConfigureAmplifyClientSide />
+      <body className={`${plexSans.variable} ${plexMono.variable} ${plexSerif.variable}`}>
         <AuthProvider>
-          <MainLayout>{children}</MainLayout>
+          <MainLayout>
+            <ErrorBoundary>{children}</ErrorBoundary>
+          </MainLayout>
         </AuthProvider>
+        <Toaster closeButton position="top-right" toastOptions={{ style: { fontFamily: 'var(--font-plex-sans)' } }} />
       </body>
     </html>
   );

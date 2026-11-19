@@ -1,28 +1,23 @@
 'use client';
 
 /**
- * ConfigureAmplifyClientSide
- *
- * Side-effect-only client component that calls Amplify.configure() once.
- * Import this in the root layout so Amplify is ready before any auth calls.
- * Renders nothing — it exists purely for its side effect.
+ * ConfigureAmplifyClientSide — calls Amplify.configure() once with the Cognito
+ * User Pool from .env.local. Renders nothing; it exists for its side effect.
  */
 
 import { Amplify } from 'aws-amplify';
 import config from '@/lib/config';
 
-Amplify.configure(
-  {
-    Auth: {
-      Cognito: {
-        userPoolId: config.userPoolId,
-        userPoolClientId: config.userPoolClientId,
-        identityPoolId: config.identityPoolId,
-      },
+Amplify.configure({
+  Auth: {
+    Cognito: {
+      userPoolId: config.userPoolId,
+      userPoolClientId: config.userPoolClientId,
+      identityPoolId: config.identityPoolId,
+      loginWith: { email: true },
     },
   },
-  { ssr: true },
-);
+});
 
 export default function ConfigureAmplifyClientSide() {
   return null;

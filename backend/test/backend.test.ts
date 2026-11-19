@@ -1,5 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { AcornCoreStack } from '../lib/core-stack.js';
 import { AcornHostingStack } from '../lib/hosting-stack.js';
 import { AcornApiStack } from '../lib/api-stack.js';
@@ -23,6 +23,7 @@ describe('ACoRN Backend Stacks', () => {
   const apiStack = new AcornApiStack(app, 'TestApiStack', {
     env,
     coreStackName: coreStack.stackName,
+    hostingStackName: hostingStack.stackName,
     allowedOrigins,
   });
 
@@ -33,12 +34,61 @@ describe('ACoRN Backend Stacks', () => {
 
   test('CoreStack creates DynamoDB tables', () => {
     const template = Template.fromStack(coreStack);
-    template.resourceCountIs('AWS::DynamoDB::GlobalTable', 2); // assessments + token-map
+    template.resourceCountIs('AWS::DynamoDB::GlobalTable', 3); // assessments + token-map + programs
+  });
+
+  test('CoreStack programs table and recordings-by-program index', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      KeySchema: [
+        { AttributeName: 'programId', KeyType: 'HASH' },
+        { AttributeName: 'sk', KeyType: 'RANGE' },
+      ],
+    });
+    template.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      GlobalSecondaryIndexes: [Match.objectLike({
+        IndexName: 'byProgram',
+        KeySchema: [
+          { AttributeName: 'programId', KeyType: 'HASH' },
+          { AttributeName: 'createdAt', KeyType: 'RANGE' },
+        ],
+      })],
+    });
+  });
+
+  test('ApiStack requires Cognito on every non-preflight method', () => {
+    const template = Template.fromStack(apiStack);
+    template.resourceCountIs('AWS::ApiGateway::Authorizer', 1);
+    const methods = Object.values(template.findResources('AWS::ApiGateway::Method'))
+      .map((m) => m.Properties as { HttpMethod: string; AuthorizationType?: string });
+    const unauthenticated = methods.filter((m) => m.HttpMethod !== 'OPTIONS' && m.AuthorizationType !== 'COGNITO_USER_POOLS');
+    expect(methods.length).toBeGreaterThan(8);
+    expect(unauthenticated).toEqual([]);
+  });
+
+  test('ApiStack exposes program routes and drops the per-file aggregator step', () => {
+    const template = Template.fromStack(apiStack);
+    for (const part of ['programs', '{programId}', 'reports', 'recordings', 'transcript', 'batches', '{batchId}', 'complete']) {
+      template.hasResourceProperties('AWS::ApiGateway::Resource', { PathPart: part });
+    }
+    const definition = JSON.stringify(template.findResources('AWS::StepFunctions::StateMachine'));
+    expect(definition).toContain('ReportGenerate');
+    // Failed recordings still finish their upload batch
+    expect(definition).toContain('BatchFinishFailed');
+    expect(definition).not.toContain('Aggregate');
   });
 
   test('CoreStack creates KMS key', () => {
     const template = Template.fromStack(coreStack);
     template.resourceCountIs('AWS::KMS::Key', 1);
+  });
+
+  test('CoreStack user pool allows admin-created accounts only', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::Cognito::UserPool', {
+      AdminCreateUserConfig: Match.objectLike({ AllowAdminCreateUserOnly: true }),
+      Policies: { PasswordPolicy: Match.objectLike({ TemporaryPasswordValidityDays: 7 }) },
+    });
   });
 
   test('CoreStack creates Cognito resources', () => {
@@ -48,10 +98,50 @@ describe('ACoRN Backend Stacks', () => {
     template.resourceCountIs('AWS::Cognito::IdentityPool', 1);
   });
 
-  test('HostingStack synthesizes (empty without GitHub context)', () => {
+  test('HostingStack has no Amplify app without GitHub context', () => {
     const template = Template.fromStack(hostingStack);
     // No Amplify resources when no GitHub context
     template.resourceCountIs('AWS::Amplify::App', 0);
+  });
+
+  test('HostingStack serves the static frontend from private S3 via CloudFront', () => {
+    const template = Template.fromStack(hostingStack);
+    template.resourceCountIs('AWS::CloudFront::Distribution', 1);
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true },
+    });
+    template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
+  });
+
+  test('HostingStack creates the Amplify app and branch when githubRepo is set', () => {
+    const ghApp = new cdk.App({ context: { githubRepo: 'org/repo', amplifyBranch: 'feature/x' } });
+    const core = new AcornCoreStack(ghApp, 'GhCore', { env, allowedOrigins });
+    const hosting = new AcornHostingStack(ghApp, 'GhHosting', { env, coreStackName: core.stackName });
+    const api = new AcornApiStack(ghApp, 'GhApi', {
+      env, coreStackName: core.stackName, hostingStackName: hosting.stackName, allowedOrigins,
+    });
+    const template = Template.fromStack(hosting);
+    template.resourceCountIs('AWS::Amplify::App', 1);
+    template.hasResourceProperties('AWS::Amplify::Branch', { BranchName: 'feature/x' });
+    // ApiStack sets NEXT_PUBLIC_API_URL on the app and starts a build
+    const apiTemplate = Template.fromStack(api).toJSON();
+    const types = Object.values(apiTemplate.Resources as Record<string, { Type: string }>).map((r) => r.Type);
+    expect(types.filter((t) => t === 'Custom::AWS').length).toBe(2);
+  });
+
+  test('Pipeline start goes through a Lambda (no direct AWS integration)', () => {
+    const template = Template.fromStack(apiStack).toJSON();
+    const awsIntegrations = Object.values(template.Resources as Record<string, { Type: string; Properties: any }>)
+      .filter((r) => r.Type === 'AWS::ApiGateway::Method' && r.Properties.Integration?.Type === 'AWS');
+    expect(awsIntegrations).toHaveLength(0);
+  });
+
+  test('Report versions can be retried through the API', () => {
+    const template = Template.fromStack(apiStack).toJSON();
+    const paths = Object.values(template.Resources as Record<string, { Type: string; Properties: any }>)
+      .filter((r) => r.Type === 'AWS::ApiGateway::Resource')
+      .map((r) => r.Properties.PathPart);
+    expect(paths).toContain('retry');
   });
 
   test('ApiStack creates Lambda functions', () => {
@@ -68,4 +158,34 @@ describe('ACoRN Backend Stacks', () => {
     const template = Template.fromStack(apiStack);
     template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
   });
+  test('Transcription polling waits outside Lambda and only then translates', () => {
+    const template = Template.fromStack(apiStack).toJSON();
+    const machine: any = Object.values(template.Resources).find((r: any) => r.Type === 'AWS::StepFunctions::StateMachine');
+    const definition = machine.Properties.DefinitionString['Fn::Join'][1]
+      .map((part: any) => typeof part === 'string' ? part : 'TOKEN').join('');
+    const states = JSON.parse(definition).States;
+    expect(states.TranscribeStart.Next).toBe('WaitForTranscription');
+    expect(states.WaitForTranscription).toMatchObject({ Type: 'Wait', Seconds: 15, Next: 'TranscribeHandle' });
+    expect(states.TranscribeHandle.Next).toBe('TranscriptionComplete');
+    expect(states.TranscriptionComplete.Choices[0]).toMatchObject({ StringEquals: 'transcribing', Next: 'WaitForTranscription' });
+    expect(states.TranscriptionComplete.Default).toBe('Translate');
+  });
+
+  test('Data bucket retains SSL and public access protection without Transcribe service grants', () => {
+    const template = Template.fromStack(coreStack);
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true, BlockPublicPolicy: true,
+        IgnorePublicAcls: true, RestrictPublicBuckets: true,
+      },
+      VersioningConfiguration: { Status: 'Enabled' },
+    });
+    template.hasResourceProperties('AWS::S3::BucketPolicy', {
+      PolicyDocument: { Statement: Match.arrayWith([Match.objectLike({
+        Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+      })]) },
+    });
+    expect(JSON.stringify(template.toJSON())).not.toContain('transcribe.amazonaws.com');
+  });
+
 });

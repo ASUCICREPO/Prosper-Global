@@ -1,4 +1,5 @@
 import { Duration } from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
@@ -11,17 +12,26 @@ export interface PipelineConstructProps {
   translatorFn: lambda.IFunction;
   redactorFn: lambda.IFunction;
   extractorFn: lambda.IFunction;
-  aggregatorFn: lambda.IFunction;
   reportGeneratorFn: lambda.IFunction;
   notifierFn: lambda.IFunction;
+  /** Assessments table: used to mark an assessment 'failed' when a step fails */
+  assessmentsTableName?: string;
+  assessmentsTableArn?: string;
+  /** KMS key encrypting the assessments table */
+  kmsKeyArn?: string;
 }
 
 /**
  * Pipeline construct: Step Functions state machine orchestrating the full
  * ACoRN assessment pipeline.
  *
- * Chain: Upload → Transcribe Start → Transcribe Handle → Translate →
- *        Redact → Extract → Aggregate → Report → Notify
+ * Chain: TranscribeStart -> (Wait -> TranscribeHandle)* -> Translate ->
+ *        Redact -> Extract -> ReportGenerate (batch finished → one report version) -> Notify
+ * Any step failing after retries -> MarkAssessmentFailed -> BatchFinishFailed -> PipelineFailed
+ *
+ * Decision: Step Functions orchestration with a Lambda per stage | each stage is
+ *   independently retryable and visible in the execution history; transcription is
+ *   polled with a Wait state so no Lambda sits idle (or times out) waiting.
  */
 export class PipelineConstruct extends Construct {
   public readonly stateMachine: sfn.StateMachine;
@@ -46,78 +56,129 @@ export class PipelineConstruct extends Construct {
       resultPath: '$.error',
     };
 
+    // Decision: Direct DynamoDB SDK integration (no Lambda) to record failures | the UI
+    //   needs to know where a run stopped; failedAfterStatus keeps the last good status so
+    //   /status can mark the next stage 'failed'. Its own catch never masks the original error.
+    let onFailure: sfn.IChainable = failState;
+    if (props.assessmentsTableName && props.assessmentsTableArn) {
+      const markFailed = new tasks.CallAwsService(this, 'MarkAssessmentFailed', {
+        service: 'dynamodb',
+        action: 'updateItem',
+        parameters: {
+          TableName: props.assessmentsTableName,
+          Key: {
+            assessmentId: { S: sfn.JsonPath.stringAt('$$.Execution.Input.assessmentId') },
+          },
+          UpdateExpression:
+            'SET failedAfterStatus = if_not_exists(#s, :uploaded), #s = :failed, failedError = :err, failedAt = :at',
+          ExpressionAttributeNames: { '#s': 'status' },
+          ExpressionAttributeValues: {
+            ':failed': { S: 'failed' },
+            ':uploaded': { S: 'uploaded' },
+            ':err': { S: sfn.JsonPath.stringAt('$.error.Error') },
+            ':at': { S: sfn.JsonPath.stringAt('$$.State.EnteredTime') },
+          },
+        },
+        iamResources: [props.assessmentsTableArn],
+        iamAction: 'dynamodb:UpdateItem',
+        additionalIamStatements: props.kmsKeyArn
+          ? [new iam.PolicyStatement({
+            actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey'],
+            resources: [props.kmsKeyArn],
+          })]
+          : undefined,
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+      // A failed recording still finishes its upload batch, so the batch report isn't
+      // left waiting for it (the report notes which files failed).
+      const batchFinishFailed = new tasks.LambdaInvoke(this, 'BatchFinishFailed', {
+        lambdaFunction: props.reportGeneratorFn,
+        payload: sfn.TaskInput.fromObject({
+          assessmentId: sfn.JsonPath.stringAt('$$.Execution.Input.assessmentId'),
+          outcome: 'failed',
+        }),
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+      batchFinishFailed.addRetry(retryConfig);
+
+      // Never let the bookkeeping steps mask the original failure
+      markFailed.addCatch(batchFinishFailed, { errors: ['States.ALL'], resultPath: sfn.JsonPath.DISCARD });
+      batchFinishFailed.addCatch(failState, { errors: ['States.ALL'], resultPath: sfn.JsonPath.DISCARD });
+      markFailed.next(batchFinishFailed);
+      batchFinishFailed.next(failState);
+      onFailure = markFailed;
+    }
+
     // --- Step definitions ---
-    const uploadValidate = new tasks.LambdaInvoke(this, 'UploadValidate', {
-      lambdaFunction: props.uploadValidatorFn,
-      outputPath: '$.Payload',
-    });
-    uploadValidate.addRetry(retryConfig);
-    uploadValidate.addCatch(failState, catchConfig);
+    // No Upload step: the browser uploads via a presigned URL before the pipeline starts
 
     const transcribeStart = new tasks.LambdaInvoke(this, 'TranscribeStart', {
       lambdaFunction: props.transcribeStarterFn,
       outputPath: '$.Payload',
     });
     transcribeStart.addRetry(retryConfig);
-    transcribeStart.addCatch(failState, catchConfig);
+    transcribeStart.addCatch(onFailure, catchConfig);
 
     const transcribeHandle = new tasks.LambdaInvoke(this, 'TranscribeHandle', {
       lambdaFunction: props.transcribeHandlerFn,
       outputPath: '$.Payload',
     });
     transcribeHandle.addRetry(retryConfig);
-    transcribeHandle.addCatch(failState, catchConfig);
+    transcribeHandle.addCatch(onFailure, catchConfig);
 
     const translate = new tasks.LambdaInvoke(this, 'Translate', {
       lambdaFunction: props.translatorFn,
       outputPath: '$.Payload',
     });
     translate.addRetry(retryConfig);
-    translate.addCatch(failState, catchConfig);
+    translate.addCatch(onFailure, catchConfig);
 
     const redact = new tasks.LambdaInvoke(this, 'Redact', {
       lambdaFunction: props.redactorFn,
       outputPath: '$.Payload',
     });
     redact.addRetry(retryConfig);
-    redact.addCatch(failState, catchConfig);
+    redact.addCatch(onFailure, catchConfig);
 
     const extract = new tasks.LambdaInvoke(this, 'Extract', {
       lambdaFunction: props.extractorFn,
       outputPath: '$.Payload',
     });
     extract.addRetry(retryConfig);
-    extract.addCatch(failState, catchConfig);
+    extract.addCatch(onFailure, catchConfig);
 
-    const aggregate = new tasks.LambdaInvoke(this, 'Aggregate', {
-      lambdaFunction: props.aggregatorFn,
-      outputPath: '$.Payload',
-    });
-    aggregate.addRetry(retryConfig);
-    aggregate.addCatch(failState, catchConfig);
-
+    // Counts the recording as finished in its upload batch; the last one in the batch
+    // generates one new version of the program-wide report
     const reportGenerate = new tasks.LambdaInvoke(this, 'ReportGenerate', {
       lambdaFunction: props.reportGeneratorFn,
       outputPath: '$.Payload',
     });
     reportGenerate.addRetry(retryConfig);
-    reportGenerate.addCatch(failState, catchConfig);
+    reportGenerate.addCatch(onFailure, catchConfig);
 
     const notify = new tasks.LambdaInvoke(this, 'Notify', {
       lambdaFunction: props.notifierFn,
       outputPath: '$.Payload',
     });
     notify.addRetry(retryConfig);
-    notify.addCatch(failState, catchConfig);
+    notify.addCatch(onFailure, catchConfig);
+
+    const waitForTranscription = new sfn.Wait(this, 'WaitForTranscription', {
+      time: sfn.WaitTime.duration(Duration.seconds(15)),
+    });
+    waitForTranscription.next(transcribeHandle);
+    const transcriptionComplete = new sfn.Choice(this, 'TranscriptionComplete');
+    transcriptionComplete
+      .when(sfn.Condition.stringEquals('$.status', 'transcribing'), waitForTranscription)
+      .otherwise(translate);
+    transcribeHandle.next(transcriptionComplete);
 
     // --- Chain ---
-    const definition = uploadValidate
-      .next(transcribeStart)
-      .next(transcribeHandle)
-      .next(translate)
+    const definition = transcribeStart
+      .next(waitForTranscription);
+    translate
       .next(redact)
       .next(extract)
-      .next(aggregate)
       .next(reportGenerate)
       .next(notify);
 

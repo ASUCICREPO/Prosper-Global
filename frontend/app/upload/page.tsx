@@ -1,22 +1,28 @@
 'use client';
 
 /**
- * Upload page (/upload)
- *
- * Wraps the UploadForm component for audio file uploads.
+ * Upload page (/upload?programId=...) — Figma "08 Upload audio".
  */
 
+import { Breadcrumbs, PageHeader } from '@/components/layout/page-header';
+import QueryPage from '@/components/layout/query-page';
 import UploadForm from '@/components/upload/upload-form';
+import { programHref } from '@/lib/routes';
 
 export default function UploadPage() {
   return (
-    <div data-testid="upload-page">
-      <h1 className="mb-6 text-2xl font-bold text-neutral-900 dark:text-neutral-100">
-        Upload Audio
-      </h1>
-      <div className="mx-auto max-w-2xl rounded-lg border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-700 dark:bg-neutral-800">
-        <UploadForm />
-      </div>
-    </div>
+    <QueryPage
+      render={(params) => {
+        const programId = params.get('programId') ?? '';
+        const back = programId ? { label: 'Back to program', href: programHref(programId) } : { label: 'Back to all programs', href: '/programs' };
+        return (
+          <div data-testid="upload-page">
+            <Breadcrumbs back={back} crumbs={[{ label: 'Programs', href: '/programs' }, { label: 'Upload audio' }]} />
+            <PageHeader title="Upload audio" />
+            <UploadForm initialProgramId={programId} />
+          </div>
+        );
+      }}
+    />
   );
 }

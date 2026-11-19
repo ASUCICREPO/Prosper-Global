@@ -1,169 +1,131 @@
 'use client';
 
 /**
- * ReportList
- *
- * Displays reports in a table on desktop and card layout on mobile.
- * Clicking a row navigates to the report detail page.
+ * ReportList (/reports) — reports across all programs, filterable by program and
+ * location, optionally showing only the latest version of each report.
  */
 
-import { useRouter } from 'next/navigation';
-import { FiFileText, FiRefreshCw, FiInbox } from 'react-icons/fi';
-import { useReports } from '@/hooks/use-reports';
-
-function formatDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleDateString(undefined, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    });
-  } catch {
-    return dateStr;
-  }
-}
-
-function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen).trimEnd() + '…';
-}
+import { useMemo, useState } from 'react';
+import Link from 'next/link';
+import { FileBarChart, FolderOpen, RefreshCw } from 'lucide-react';
+import ReportVersionsTable, { latestPerScope } from '@/components/reports/report-versions-table';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Label, Select } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { usePrograms } from '@/hooks/use-programs';
+import { useAllReports } from '@/hooks/use-reports';
+import { cn } from '@/lib/utils';
 
 export default function ReportList() {
-  const { reports, isLoading, error, refresh } = useReports();
-  const router = useRouter();
+  const { data: programs } = usePrograms();
+  const [programId, setProgramId] = useState('');
+  const [location, setLocation] = useState('*'); // '*' any, '' all-locations reports, else a location
+  const [latestOnly, setLatestOnly] = useState(true);
+  const { reports, isLoading, error, refresh } = useAllReports({ programId: programId || undefined });
+
+  const locations = useMemo(() => {
+    const source = programId ? programs?.filter((p) => p.id === programId) : programs;
+    return [...new Set((source ?? []).flatMap((p) => p.locations))].sort((a, b) => a.localeCompare(b));
+  }, [programs, programId]);
+
+  const latestIds = useMemo(() => latestPerScope(reports), [reports]);
+  const visible = useMemo(() => {
+    let list = latestOnly ? reports.filter((r) => latestIds.has(r.id)) : reports;
+    if (location === '') list = list.filter((r) => r.scope === 'program');
+    else if (location !== '*') {
+      // Reports that include recordings from this location
+      const wanted = location.toLowerCase();
+      list = list.filter((r) => r.locations.some((l) => l.toLowerCase() === wanted));
+    }
+    return list;
+  }, [reports, latestIds, latestOnly, location]);
 
   return (
     <div data-testid="report-list">
-      {/* Toolbar */}
-      <div className="mb-4 flex items-center justify-between">
-        <p className="text-xs text-neutral-500 dark:text-neutral-400">
-          {reports.length} report{reports.length !== 1 ? 's' : ''} available
-        </p>
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={isLoading}
-          data-testid="reports-refresh-btn"
-          className="flex h-11 min-h-[44px] items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-          aria-label="Refresh reports"
-        >
-          <FiRefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+      <div className="mb-4 grid gap-3 sm:grid-cols-[repeat(2,minmax(0,16rem))_1fr] sm:items-end">
+        <div>
+          <Label htmlFor="filter-program">Program</Label>
+          <Select
+            id="filter-program"
+            value={programId}
+            onChange={(e) => {
+              setProgramId(e.target.value);
+              setLocation('*');
+            }}
+          >
+            <option value="">All programs</option>
+            {programs?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div>
+          <Label htmlFor="filter-location">Location</Label>
+          <Select id="filter-location" value={location} onChange={(e) => setLocation(e.target.value)}>
+            <option value="*">Any location</option>
+            <option value="">Whole-program reports only</option>
+            {locations.map((loc) => (
+              <option key={loc} value={loc}>
+                {loc}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={latestOnly}
+              onChange={(e) => setLatestOnly(e.target.checked)}
+              className="size-4 accent-primary"
+            />
+            Latest versions only
+          </label>
+          <Button variant="outline" size="sm" onClick={refresh} disabled={isLoading} data-testid="reports-refresh-btn">
+            <RefreshCw className={cn(isLoading && 'animate-spin')} /> Refresh
+          </Button>
+        </div>
       </div>
 
-      {/* Error */}
       {error && (
-        <div
-          className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400"
-          role="alert"
-        >
-          {error}
-        </div>
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
 
-      {/* Loading skeleton */}
-      {isLoading && reports.length === 0 && (
+      {isLoading && reports.length === 0 ? (
         <div className="space-y-3">
           {[1, 2, 3].map((n) => (
-            <div
-              key={n}
-              className="h-16 animate-pulse rounded-lg border border-neutral-200 bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800"
-            />
+            <Skeleton key={n} className="h-14" />
           ))}
         </div>
-      )}
-
-      {/* Empty state */}
-      {!isLoading && reports.length === 0 && !error && (
-        <div className="rounded-lg border border-neutral-200 bg-white p-8 text-center dark:border-neutral-700 dark:bg-neutral-800">
-          <FiInbox className="mx-auto mb-3 h-10 w-10 text-neutral-300 dark:text-neutral-600" aria-hidden="true" />
-          <p className="text-neutral-500 dark:text-neutral-400">
-            No reports generated yet. Complete a pipeline run to generate reports.
-          </p>
-        </div>
-      )}
-
-      {/* Desktop table */}
-      {reports.length > 0 && (
+      ) : visible.length === 0 ? (
+        <EmptyState
+          icon={reports.length ? FileBarChart : FolderOpen}
+          title={reports.length ? 'No reports match these filters' : 'No reports yet'}
+          description={
+            reports.length
+              ? 'Try another program or location, or show older versions.'
+              : 'A report is created automatically when all recordings in an upload have finished processing.'
+          }
+          action={
+            !reports.length && (
+              <Button asChild>
+                <Link href="/programs">Go to programs</Link>
+              </Button>
+            )
+          }
+        />
+      ) : (
         <>
-          <div className="hidden overflow-hidden rounded-lg border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800 md:block">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-neutral-200 bg-neutral-50 text-left dark:border-neutral-700 dark:bg-neutral-800/50">
-                  <th className="px-4 py-3 font-medium text-neutral-600 dark:text-neutral-400">
-                    Location
-                  </th>
-                  <th className="px-4 py-3 font-medium text-neutral-600 dark:text-neutral-400">
-                    Date
-                  </th>
-                  <th className="px-4 py-3 font-medium text-neutral-600 dark:text-neutral-400">
-                    Summary
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {reports.map((report) => (
-                  <tr
-                    key={report.id}
-                    data-testid={`report-row-${report.id}`}
-                    onClick={() => router.push(`/reports/${report.id}`)}
-                    className="cursor-pointer border-b border-neutral-100 transition-colors last:border-b-0 hover:bg-neutral-50 dark:border-neutral-700/50 dark:hover:bg-neutral-700/30"
-                    role="link"
-                    tabIndex={0}
-                    aria-label={`View report for ${report.location}`}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') router.push(`/reports/${report.id}`);
-                    }}
-                  >
-                    <td className="px-4 py-3 font-medium text-neutral-900 dark:text-neutral-100">
-                      <div className="flex items-center gap-2">
-                        <FiFileText className="h-4 w-4 text-primary" aria-hidden="true" />
-                        {report.location}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">
-                      {formatDate(report.generatedAt)}
-                    </td>
-                    <td className="px-4 py-3 text-neutral-500 dark:text-neutral-400">
-                      {truncate(report.summary, 80)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile cards */}
-          <div className="space-y-3 md:hidden">
-            {reports.map((report) => (
-              <div
-                key={report.id}
-                data-testid={`report-row-${report.id}`}
-                onClick={() => router.push(`/reports/${report.id}`)}
-                className="cursor-pointer rounded-lg border border-neutral-200 bg-white p-4 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/30"
-                role="link"
-                tabIndex={0}
-                aria-label={`View report for ${report.location}`}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') router.push(`/reports/${report.id}`);
-                }}
-              >
-                <div className="mb-1 flex items-center gap-2">
-                  <FiFileText className="h-4 w-4 text-primary" aria-hidden="true" />
-                  <span className="font-medium text-neutral-900 dark:text-neutral-100">
-                    {report.location}
-                  </span>
-                </div>
-                <p className="mb-1 text-xs text-neutral-500 dark:text-neutral-400">
-                  {formatDate(report.generatedAt)}
-                </p>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  {truncate(report.summary, 100)}
-                </p>
-              </div>
-            ))}
-          </div>
+          <p className="mb-2 text-xs text-muted-foreground">
+            {visible.length} report{visible.length === 1 ? '' : 's'}
+          </p>
+          <ReportVersionsTable reports={visible} showProgram latestIds={latestIds} onChanged={() => void refresh()} />
         </>
       )}
     </div>

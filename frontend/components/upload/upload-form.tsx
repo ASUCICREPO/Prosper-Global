@@ -1,384 +1,504 @@
 'use client';
 
 /**
- * UploadForm
+ * UploadForm — Figma "08 Upload audio": steps, drop zone, details that apply to all
+ * files, the files table and the upload action row.
  *
- * Drag-and-drop audio upload form with language selection, metadata fields,
- * validation, loading/success/error states.
+ * The program works like a tag: pick an existing name or type a new one (the first
+ * upload creates it). The optional location applies to the whole upload batch; when
+ * blank, the location of each recording is detected from the interview.
+ * All files in one submit share a batch id → one report version for the batch.
+ * Interview date: optional, per file in the table. Upload date: today, recorded
+ * automatically (shown read-only) — it is what report date filters use.
+ * The uploader is the signed-in Cognito user (recorded server-side from the token).
+ * One file → its recording page; several → the program page.
  */
 
-import { useState, useRef, useCallback, type FormEvent, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import Link from 'next/link';
-import { FiUploadCloud, FiFile, FiX, FiCheck, FiAlertCircle } from 'react-icons/fi';
-import { useUpload } from '@/hooks/use-upload';
-import { SUPPORTED_LANGUAGES } from '@/types';
-import type { SupportedLanguage, UploadMetadata } from '@/types';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { Check, ChevronRight, Loader2, TriangleAlert, Upload, X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
+import { Input, Label, Select, Textarea } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
+import { useAuth } from '@/contexts/auth-context';
+import { usePrograms } from '@/hooks/use-programs';
+import { errorMessage } from '@/lib/api-client';
+import { SUPPORTED_LANGUAGES, languageLabel, type SupportedLanguage } from '@/lib/constants/pipeline';
+import { normaliseProgramName } from '@/lib/services/programs';
+import { completeUploadBatch } from '@/lib/services/reports';
+import { newBatchId, startPipelineSafely, uploadRecording } from '@/lib/services/uploads';
+import { cn, formatBytes } from '@/lib/utils';
+import { programHref, recordingHref } from '@/lib/routes';
 
-export default function UploadForm() {
-  const { status, error, uploadedAssessmentId, upload, reset } = useUpload();
+type FileStatus = 'ready' | 'uploading' | 'done' | 'not-started' | 'failed' | 'invalid';
+interface QueuedFile {
+  key: string;
+  file: File;
+  status: FileStatus;
+  error?: string;
+  /** Set once the file is stored, so a 'not-started' row can link to its page */
+  recordingId?: string;
+  /** Optional interview date for this file */
+  date: string;
+}
 
-  // Form fields
-  const [file, setFile] = useState<File | null>(null);
-  const [language, setLanguage] = useState<SupportedLanguage | ''>('');
-  const [interviewer, setInterviewer] = useState('');
+const isAudio = (f: File) => f.type.startsWith('audio/');
+
+const STATUS_PILL: Record<FileStatus, { label: string; variant: 'muted' | 'default' | 'success' | 'warning' | 'destructive' }> = {
+  ready: { label: 'Ready', variant: 'muted' },
+  uploading: { label: 'Uploading…', variant: 'default' },
+  done: { label: 'Processing', variant: 'success' },
+  'not-started': { label: 'Uploaded · not started', variant: 'warning' },
+  failed: { label: 'Failed', variant: 'destructive' },
+  invalid: { label: "Can't upload", variant: 'destructive' },
+};
+
+/** Figma "Upload steps": Choose files · Check details · Upload. */
+function UploadSteps({ step }: { step: 1 | 2 | 3 }) {
+  const steps = ['Choose files', 'Check details', 'Upload'];
+  return (
+    <ol className="mb-6 flex flex-wrap items-center gap-x-5 gap-y-2" aria-label="Upload steps">
+      {steps.map((label, i) => {
+        const n = i + 1;
+        const state = n < step ? 'done' : n === step ? 'current' : 'upcoming';
+        return (
+          <li key={label} className="flex items-center gap-2 text-sm" aria-current={state === 'current' ? 'step' : undefined}>
+            <span
+              className={cn(
+                'flex size-6 items-center justify-center rounded-full text-xs font-semibold',
+                state === 'done' && 'bg-primary text-primary-foreground',
+                state === 'current' && 'border-2 border-primary text-primary',
+                state === 'upcoming' && 'text-muted-foreground',
+              )}
+            >
+              {state === 'done' ? <Check className="size-3.5" aria-hidden="true" /> : n}
+            </span>
+            <span className={cn(state === 'upcoming' ? 'text-muted-foreground' : 'font-semibold')}>{label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export default function UploadForm({ initialProgramId = '' }: { initialProgramId?: string }) {
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { data: programs } = usePrograms();
+  const { user } = useAuth();
+
+  const [programName, setProgramName] = useState('');
+  const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [location, setLocation] = useState('');
-  const [date, setDate] = useState('');
+  const [language, setLanguage] = useState<SupportedLanguage | ''>('');
+  const today = useMemo(() => new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }), []);
   const [notes, setNotes] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
-  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [programError, setProgramError] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Coming from a program page (?programId=…): prefill that program's name once loaded
+  useEffect(() => {
+    if (!initialProgramId || !programs) return;
+    const initial = programs.find((p) => p.id === initialProgramId);
+    if (initial) setProgramName((current) => current || initial.name);
+  }, [initialProgramId, programs]);
 
-  const validate = useCallback((): boolean => {
-    const errors: Record<string, string> = {};
-    if (!file) errors.file = 'Please select an audio file.';
-    if (!language) errors.language = 'Please select a language.';
-    if (!interviewer.trim()) errors.interviewer = 'Interviewer name is required.';
-    if (!location.trim()) errors.location = 'Location is required.';
-    setValidationErrors(errors);
-    return Object.keys(errors).length === 0;
-  }, [file, language, interviewer, location]);
+  // Existing program matching the typed name (same normalisation as the backend)
+  const program = useMemo(() => {
+    const key = normaliseProgramName(programName);
+    return key ? programs?.find((p) => normaliseProgramName(p.name) === key) : undefined;
+  }, [programs, programName]);
+  const programOptions = useMemo<ComboboxOption[]>(
+    () => (programs ?? []).map((p) => ({ value: p.name, meta: `${p.recordingCount ?? 0} recording${p.recordingCount === 1 ? '' : 's'}` })),
+    [programs],
+  );
+  const locationOptions = useMemo<ComboboxOption[]>(() => (program?.locations ?? []).map((loc) => ({ value: loc })), [program]);
+  const isNewProgram = !!programName.trim() && !!programs && !program;
+
+  const ready = queue.filter((q) => q.status === 'ready');
+  const invalid = queue.filter((q) => q.status === 'invalid');
+  const readyBytes = ready.reduce((sum, q) => sum + q.file.size, 0);
+  const step: 1 | 2 | 3 = uploading ? 3 : queue.length ? 2 : 1;
+
+  const addFiles = (incoming: FileList | File[]) => {
+    const added = Array.from(incoming).map<QueuedFile>((file) => ({
+      key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      status: isAudio(file) ? 'ready' : 'invalid',
+      date: '',
+      error: isAudio(file)
+        ? undefined
+        : `Not an audio file we accept (${file.name.split('.').pop() || file.type || 'unknown'}). Use MP3, WAV, M4A, AAC, OGG or FLAC.`,
+    }));
+    setQueue((prev) => [...prev, ...added]);
+  };
+
+  const removeFile = (key: string) => setQueue((prev) => prev.filter((q) => q.key !== key));
+  const setFileDate = (key: string, value: string) => setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, date: value } : q)));
+  const setStatus = (key: string, status: FileStatus, error?: string, recordingId?: string) =>
+    setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, status, error, recordingId: recordingId ?? q.recordingId } : q)));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!validate() || !file || !language) return;
+    if (!normaliseProgramName(programName)) {
+      setProgramError('Enter a program name.');
+      document.getElementById('program')?.focus();
+      return;
+    }
+    if (ready.length === 0) return;
 
-    const metadata: UploadMetadata = {
-      language: language as SupportedLanguage,
-      interviewer: interviewer.trim(),
-      location: location.trim(),
-      date: date || new Date().toISOString().split('T')[0],
+    setUploading(true);
+    setProgress(0);
+    // Location is optional and applies to the whole batch; blank → detected per interview.
+    const metadata = {
+      ...(location.trim() ? { location: location.trim() } : {}),
+      language: language || undefined,
       ...(notes.trim() ? { notes: notes.trim() } : {}),
     };
 
-    await upload(file, metadata);
-  };
-
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const dropped = e.dataTransfer.files[0];
-    if (dropped && dropped.type.startsWith('audio/')) {
-      setFile(dropped);
-      setValidationErrors((prev) => ({ ...prev, file: '' }));
+    // Use the existing program's exact name when the typed one matches it
+    const name = program?.name ?? programName.trim();
+    // Decision: one batch id per submit | the backend makes ONE report version once
+    //   every recording in the batch has finished, instead of one per file.
+    const batchId = newBatchId();
+    const ids: string[] = [];
+    let uploadedProgramId = program?.id ?? '';
+    const failures: string[] = [];
+    const notStarted: string[] = [];
+    const toSend = ready;
+    for (const [i, q] of toSend.entries()) {
+      setStatus(q.key, 'uploading');
+      let recordingId = '';
+      try {
+        const uploaded = await uploadRecording(q.file, name, { ...metadata, ...(q.date ? { date: q.date } : {}) }, batchId);
+        recordingId = uploaded.recordingId;
+        uploadedProgramId = uploaded.programId;
+      } catch (err) {
+        const message = errorMessage(err, 'Upload failed');
+        failures.push(`${q.file.name}: ${message}`);
+        setStatus(q.key, 'failed', message);
+        setProgress(((i + 1) / toSend.length) * 100);
+        continue;
+      }
+      // The file is stored. A lost reply here must not be reported as a failed upload:
+      // startPipelineSafely checks whether processing started anyway.
+      if (await startPipelineSafely(recordingId)) {
+        ids.push(recordingId); // only recordings that are actually processing count toward the batch
+        setStatus(q.key, 'done', undefined, recordingId);
+      } else {
+        notStarted.push(recordingId);
+        setStatus(q.key, 'not-started', 'Uploaded, but processing didn’t start. Open the file to start it.', recordingId);
+      }
+      setProgress(((i + 1) / toSend.length) * 100);
     }
-  };
 
-  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(false);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = e.target.files?.[0] ?? null;
-    setFile(selected);
-    if (selected) {
-      setValidationErrors((prev) => ({ ...prev, file: '' }));
+    if (ids.length > 0) {
+      try {
+        await completeUploadBatch(uploadedProgramId, batchId, ids.length);
+      } catch (err) {
+        toast.warning('Uploaded, but the automatic report could not be scheduled', {
+          description: `${errorMessage(err)} — you can generate the report from the program page.`,
+        });
+      }
     }
-  };
+    setUploading(false);
 
-  const clearFile = () => {
-    setFile(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (notStarted.length) {
+      toast.warning(`${notStarted.length} file${notStarted.length === 1 ? '' : 's'} uploaded but not started`, {
+        description: 'They are saved. Open each one from the list and choose “Start processing”.',
+      });
+    }
+    if (ids.length === 0) {
+      if (!notStarted.length) toast.error('Upload failed', { description: failures[0] });
+      return;
+    }
+    if (failures.length) toast.warning(`${failures.length} file(s) failed`, { description: failures.join('\n') });
+    toast.success(ids.length === 1 ? 'Upload complete — processing started' : `${ids.length} files uploaded — processing started`, {
+      description: 'One summary report version is created when all of them have finished.',
+    });
+    router.push(ids.length === 1 && toSend.length === 1 ? recordingHref(ids[0]) : programHref(uploadedProgramId));
   };
-
-  const resetForm = () => {
-    setFile(null);
-    setLanguage('');
-    setInterviewer('');
-    setLocation('');
-    setDate('');
-    setNotes('');
-    setValidationErrors({});
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    reset();
-  };
-
-  // Success state
-  if (status === 'success' && uploadedAssessmentId) {
-    return (
-      <div
-        data-testid="upload-success"
-        className="rounded-lg border border-green-200 bg-green-50 p-8 text-center dark:border-green-800 dark:bg-green-900/20"
-      >
-        <FiCheck className="mx-auto mb-4 h-12 w-12 text-success" aria-hidden="true" />
-        <h2 className="mb-2 text-lg font-semibold text-neutral-900 dark:text-neutral-100">
-          Upload Successful
-        </h2>
-        <p className="mb-1 text-sm text-neutral-600 dark:text-neutral-400">
-          Assessment ID:{' '}
-          <code className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs dark:bg-neutral-700">
-            {uploadedAssessmentId}
-          </code>
-        </p>
-        <p className="mb-6 text-sm text-neutral-500 dark:text-neutral-400">
-          Your audio file is now being processed through the pipeline.
-        </p>
-        <div className="flex items-center justify-center gap-3">
-          <Link
-            href={`/pipeline`}
-            className="flex h-11 min-h-[44px] items-center rounded-md bg-primary px-4 text-sm font-medium text-white hover:bg-primary-dark"
-          >
-            Track Pipeline
-          </Link>
-          <button
-            type="button"
-            onClick={resetForm}
-            data-testid="upload-another-btn"
-            className="flex h-11 min-h-[44px] items-center rounded-md border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-          >
-            Upload Another
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <form onSubmit={handleSubmit} noValidate>
-      {/* Error banner */}
-      {status === 'error' && error && (
-        <div
-          data-testid="upload-error"
-          className="mb-6 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20"
-          role="alert"
-        >
-          <FiAlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-error" aria-hidden="true" />
-          <p className="text-sm text-red-700 dark:text-red-400">{error}</p>
-        </div>
-      )}
-
-      {/* Drag-and-drop zone */}
-      <div className="mb-6">
-        <label
-          htmlFor="audio-file"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Audio File <span className="text-error">*</span>
-        </label>
-        <div
-          onDrop={handleDrop}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onClick={() => fileInputRef.current?.click()}
-          role="button"
-          tabIndex={0}
-          aria-label="Drop audio file here or click to browse"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-          }}
-          className={`flex min-h-[120px] cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors ${
-            isDragOver
-              ? 'border-primary bg-blue-50 dark:bg-blue-900/20'
-              : file
-                ? 'border-green-300 bg-green-50 dark:border-green-700 dark:bg-green-900/10'
-                : 'border-neutral-300 bg-neutral-50 hover:border-primary hover:bg-blue-50/50 dark:border-neutral-600 dark:bg-neutral-800 dark:hover:border-primary'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            id="audio-file"
-            type="file"
-            accept="audio/*"
-            onChange={handleFileChange}
-            className="hidden"
-            data-testid="upload-file-input"
-            aria-label="Select audio file"
-          />
-
-          {file ? (
-            <div className="flex items-center gap-2">
-              <FiFile className="h-5 w-5 text-success" aria-hidden="true" />
-              <span className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
-                {file.name}
-              </span>
-              <span className="text-xs text-neutral-500">
-                ({(file.size / (1024 * 1024)).toFixed(1)} MB)
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  clearFile();
-                }}
-                className="ml-2 flex h-6 w-6 items-center justify-center rounded-full hover:bg-neutral-200 dark:hover:bg-neutral-600"
-                data-testid="upload-clear-file-btn"
-                aria-label="Remove selected file"
-              >
-                <FiX className="h-4 w-4" />
-              </button>
-            </div>
-          ) : (
-            <>
-              <FiUploadCloud className="mb-2 h-8 w-8 text-neutral-400" aria-hidden="true" />
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                Drag &amp; drop an audio file, or click to browse
-              </p>
-              <p className="mt-1 text-xs text-neutral-400">
-                Supports MP3, WAV, M4A, OGG, FLAC
-              </p>
-            </>
-          )}
-        </div>
-        {validationErrors.file && (
-          <p className="mt-1 text-xs text-error" role="alert">
-            {validationErrors.file}
-          </p>
-        )}
-      </div>
-
-      {/* Language dropdown */}
-      <div className="mb-4">
-        <label
-          htmlFor="language"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Language <span className="text-error">*</span>
-        </label>
-        <select
-          id="language"
-          value={language}
-          onChange={(e) => {
-            setLanguage(e.target.value as SupportedLanguage | '');
-            setValidationErrors((prev) => ({ ...prev, language: '' }));
-          }}
-          data-testid="upload-language-select"
-          aria-label="Select interview language"
-          className="h-11 min-h-[44px] w-full rounded-md border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-        >
-          <option value="">Select language…</option>
-          {SUPPORTED_LANGUAGES.map((lang) => (
-            <option key={lang.value} value={lang.value}>
-              {lang.label} ({lang.value})
-            </option>
-          ))}
-        </select>
-        {validationErrors.language && (
-          <p className="mt-1 text-xs text-error" role="alert">
-            {validationErrors.language}
-          </p>
-        )}
-      </div>
-
-      {/* Interviewer */}
-      <div className="mb-4">
-        <label
-          htmlFor="interviewer"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Interviewer Name <span className="text-error">*</span>
-        </label>
-        <input
-          id="interviewer"
-          type="text"
-          value={interviewer}
-          onChange={(e) => {
-            setInterviewer(e.target.value);
-            setValidationErrors((prev) => ({ ...prev, interviewer: '' }));
-          }}
-          placeholder="e.g. Jane Doe"
-          data-testid="upload-interviewer-input"
-          aria-label="Interviewer name"
-          className="h-11 min-h-[44px] w-full rounded-md border border-neutral-300 bg-white px-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-        />
-        {validationErrors.interviewer && (
-          <p className="mt-1 text-xs text-error" role="alert">
-            {validationErrors.interviewer}
-          </p>
-        )}
-      </div>
-
-      {/* Location */}
-      <div className="mb-4">
-        <label
-          htmlFor="location"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Location <span className="text-error">*</span>
-        </label>
-        <input
-          id="location"
-          type="text"
-          value={location}
-          onChange={(e) => {
-            setLocation(e.target.value);
-            setValidationErrors((prev) => ({ ...prev, location: '' }));
-          }}
-          placeholder="e.g. Karamoja, Uganda"
-          data-testid="upload-location-input"
-          aria-label="Interview location"
-          className="h-11 min-h-[44px] w-full rounded-md border border-neutral-300 bg-white px-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-        />
-        {validationErrors.location && (
-          <p className="mt-1 text-xs text-error" role="alert">
-            {validationErrors.location}
-          </p>
-        )}
-      </div>
-
-      {/* Date */}
-      <div className="mb-4">
-        <label
-          htmlFor="interview-date"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Interview Date
-        </label>
-        <input
-          id="interview-date"
-          type="date"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          data-testid="upload-date-input"
-          aria-label="Interview date"
-          className="h-11 min-h-[44px] w-full rounded-md border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-        />
-      </div>
-
-      {/* Notes */}
-      <div className="mb-6">
-        <label
-          htmlFor="notes"
-          className="mb-1.5 block text-sm font-medium text-neutral-700 dark:text-neutral-300"
-        >
-          Notes
-        </label>
-        <textarea
-          id="notes"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          rows={3}
-          placeholder="Optional notes about the interview..."
-          data-testid="upload-notes-input"
-          aria-label="Additional notes"
-          className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-        />
-      </div>
-
-      {/* Submit */}
-      <button
-        type="submit"
-        disabled={status === 'uploading'}
-        data-testid="upload-submit-btn"
-        className="flex h-11 min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
-      >
-        {status === 'uploading' ? (
+    <form onSubmit={handleSubmit} noValidate data-testid="upload-form">
+      <p className="-mt-4 mb-6 text-sm text-muted-foreground">
+        {program ? (
           <>
-            <FiUploadCloud className="h-4 w-4 animate-pulse" aria-hidden="true" />
-            Uploading…
+            Adding to <span className="font-semibold text-foreground">{program.name}</span>
+            {program.locations.length > 0 && ` · ${program.locations.slice(0, 3).join(', ')}${program.locations.length > 3 ? '…' : ''}`}
+          </>
+        ) : isNewProgram ? (
+          <>
+            Creating <span className="font-semibold text-foreground">{programName.trim()}</span> with this upload
           </>
         ) : (
-          <>
-            <FiUploadCloud className="h-4 w-4" aria-hidden="true" />
-            Upload Audio
-          </>
+          'Choose a program, then add the audio files.'
         )}
-      </button>
+      </p>
+
+      <UploadSteps step={step} />
+
+      {/* Drop zone */}
+      <div
+        onDragOver={(e: DragEvent) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={(e: DragEvent) => {
+          e.preventDefault();
+          setIsDragOver(false);
+          if (!uploading) addFiles(e.dataTransfer.files);
+        }}
+        className={cn(
+          'mb-7 flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-12 text-center transition-colors',
+          isDragOver ? 'border-primary bg-brand-soft/60' : 'border-input bg-card',
+        )}
+        data-testid="upload-drop-zone"
+      >
+        <input
+          ref={fileInputRef}
+          id="audio-file"
+          type="file"
+          accept="audio/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files) addFiles(e.target.files);
+            e.target.value = '';
+          }}
+          data-testid="upload-file-input"
+        />
+        <span className="mb-4 flex size-11 items-center justify-center rounded-full bg-brand-soft text-primary">
+          <Upload className="size-5" aria-hidden="true" />
+        </span>
+        <p className="text-base font-semibold">Drag audio files here</p>
+        <p className="mt-1.5 text-[13px] text-muted-foreground">
+          MP3, WAV, M4A, AAC, OGG or FLAC · one conversation per file · long recordings supported
+        </p>
+        <Button type="button" className="mt-5" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+          Browse files
+        </Button>
+      </div>
+
+      {/* Details for all files */}
+      <section aria-label="Details for all files" className="mb-7 rounded-lg border bg-card p-5">
+        <div className="grid gap-5 md:grid-cols-2">
+          <div>
+            <Label htmlFor="program">
+              Program <span className="text-destructive">*</span>
+            </Label>
+            <Combobox
+              id="program"
+              value={programName}
+              onValueChange={(v) => {
+                setProgramName(v);
+                setProgramError(null);
+              }}
+              options={programOptions}
+              createLabel="New program"
+              placeholder={programs?.length ? 'Choose a program or type a new name' : 'e.g. Eastern Region 2026'}
+              aria-invalid={!!programError}
+              data-testid="upload-program-input"
+            />
+            <p className={cn('mt-1 text-xs', programError ? 'text-destructive' : 'text-muted-foreground')}>
+              {programError ??
+                (isNewProgram
+                  ? 'New program — it will be created with this upload.'
+                  : 'Recordings with the same program name are reported together.')}
+            </p>
+          </div>
+          <div>
+            <Label htmlFor="location">
+              Location (for all files) <span className="font-normal text-muted-foreground">· optional</span>
+            </Label>
+            <Combobox
+              id="location"
+              value={location}
+              onValueChange={setLocation}
+              options={locationOptions}
+              createLabel={locationOptions.length ? 'New location' : undefined}
+              placeholder="Detect from each interview"
+              data-testid="upload-location-input"
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              {location.trim()
+                ? 'Applies to every file in this upload.'
+                : 'Leave blank to detect the location from what is said in each recording.'}
+            </p>
+          </div>
+          <div>
+            <Label htmlFor="language">Language spoken</Label>
+            <Select
+              id="language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as SupportedLanguage | '')}
+              data-testid="upload-language-select"
+            >
+              <option value="">Detect automatically</option>
+              {SUPPORTED_LANGUAGES.map((lang) => (
+                <option key={lang.value} value={lang.value}>
+                  {lang.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="upload-date">Upload date</Label>
+            <Input id="upload-date" value={today} readOnly disabled data-testid="upload-date-input" />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Recorded automatically. Set each recording&apos;s interview date in the table below.
+            </p>
+          </div>
+          <div className="md:col-span-2">
+            <Label htmlFor="notes">Notes</Label>
+            <Textarea
+              id="notes"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional notes about the interviews…"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Files */}
+      {queue.length > 0 && (
+        <section aria-label="Files" className="mb-7 overflow-hidden rounded-lg border bg-card" data-testid="upload-files">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5">
+            <h2 className="text-base font-semibold">Files ({queue.length})</h2>
+            <p className="text-[13px] text-muted-foreground">
+              {ready.length} ready · {formatBytes(readyBytes)}
+              {invalid.length > 0 && ` · ${invalid.length} can’t be uploaded`}
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] text-sm">
+              <thead>
+                <tr className="border-b text-left text-xs font-semibold tracking-[0.04em] text-muted-foreground uppercase">
+                  <th className="py-3 pr-3 pl-5">File</th>
+                  <th className="px-3 py-3">Interview date</th>
+                  <th className="px-3 py-3">Size</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="py-3 pr-5 pl-3">
+                    <span className="sr-only">Remove</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {queue.map((q) => {
+                  const pill = STATUS_PILL[q.status];
+                  return (
+                    <tr key={q.key} className="border-b border-muted align-top last:border-b-0">
+                      <td className="max-w-md py-3.5 pr-3 pl-5">
+                        <p className="truncate font-mono text-[13px]" title={q.file.name}>
+                          {q.file.name}
+                        </p>
+                        {q.error && (
+                          <p className={cn('mt-1 flex gap-1.5 text-xs', q.status === 'not-started' ? 'text-warning' : 'text-destructive')}>
+                            <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" /> {q.error}
+                            {q.status === 'not-started' && q.recordingId && (
+                              <Link href={recordingHref(q.recordingId)} className="font-medium underline">
+                                Open
+                              </Link>
+                            )}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {q.status === 'invalid' ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <Input
+                            type="date"
+                            value={q.date}
+                            onChange={(e) => setFileDate(q.key, e.target.value)}
+                            disabled={q.status !== 'ready' || uploading}
+                            className="h-9 w-40"
+                            aria-label={`Interview date for ${q.file.name}`}
+                          />
+                        )}
+                      </td>
+                      <td className="px-3 py-3.5 whitespace-nowrap text-muted-foreground">{formatBytes(q.file.size)}</td>
+                      <td className="px-3 py-3.5">
+                        <Badge variant={pill.variant}>
+                          {q.status === 'uploading' && <Loader2 className="animate-spin" />}
+                          {pill.label}
+                        </Badge>
+                      </td>
+                      <td className="py-3 pr-5 pl-3 text-right">
+                        {(q.status === 'ready' || q.status === 'invalid') && (
+                          <button
+                            type="button"
+                            onClick={() => removeFile(q.key)}
+                            disabled={uploading}
+                            className="rounded-sm p-1 text-muted-foreground hover:bg-subtle hover:text-foreground"
+                            aria-label={`Remove ${q.file.name}`}
+                          >
+                            <X className="size-4" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Upload */}
+      <section aria-label="Upload" className="rounded-lg border bg-card p-5">
+        {uploading && (
+          <div className="mb-4">
+            <div className="mb-1.5 flex justify-between text-xs text-muted-foreground">
+              <span>Uploading {ready.length + queue.filter((q) => q.status === 'uploading').length} file(s)…</span>
+              <span>{Math.round(progress)}%</span>
+            </div>
+            <Progress value={progress} label="Upload progress" />
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="max-w-xl text-[13px] text-muted-foreground">
+            {invalid.length > 0 && `${invalid.length} file${invalid.length === 1 ? '' : 's'} that can’t be uploaded will be skipped. `}
+            Files start processing as soon as each one finishes uploading. One summary report version is created when all of them have
+            finished.
+          </p>
+          <div className="flex gap-2.5">
+            <Button type="button" variant="outline" asChild>
+              <Link href={initialProgramId ? programHref(initialProgramId) : '/programs'}>Cancel</Link>
+            </Button>
+            <Button type="submit" disabled={uploading || ready.length === 0} data-testid="upload-submit-btn">
+              {uploading && <Loader2 className="animate-spin" />}
+              {uploading ? 'Uploading…' : ready.length ? `Upload ${ready.length} file${ready.length === 1 ? '' : 's'}` : 'Upload files'}
+            </Button>
+          </div>
+        </div>
+        <details className="group mt-4 text-[13px]">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-foreground">
+            <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" /> What gets sent with each file
+          </summary>
+          <ul className="mt-2 ml-5 list-disc space-y-1 text-muted-foreground">
+            <li>Program: {program?.name ?? (programName.trim() || '—')}</li>
+            <li>Location: {location.trim() || 'detected from the interview'}</li>
+            <li>Language: {language ? languageLabel(language) : 'detected automatically'}</li>
+            <li>
+              Interview date: {queue.some((q) => q.date) ? 'per file, as set in the table' : 'not set'} · upload date ({today}) recorded
+              automatically
+            </li>
+            <li>Uploaded by: {user?.displayName ?? 'you'} (from your sign-in)</li>
+            <li>Personal information is removed automatically before any report is written.</li>
+          </ul>
+        </details>
+      </section>
     </form>
   );
 }

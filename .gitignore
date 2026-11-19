@@ -59,3 +59,18 @@ yarn-error.log*
 
 # Claude Code memory (per CIC git rules — never committed)
 CLAUDE.md
+
+# AI agent working notes (plans, reviews, task state) — local only, never committed
+.agents/
+**/.agents/
+
+# Generic AI-DLC template files (not project-specific) — local only
+ai_dlc_files.md
+ai_dlc_team_collaboration.md
+ai-dlc.png
+update-aidlc.sh
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
