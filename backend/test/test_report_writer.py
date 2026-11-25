@@ -25,6 +25,8 @@ sys.modules.setdefault('botocore', types.ModuleType('botocore'))
 sys.modules.setdefault('botocore.exceptions', types.SimpleNamespace(ClientError=_ClientError))
 sys.modules.setdefault('botocore.config', types.SimpleNamespace(Config=MagicMock()))
 
+import common  # noqa: E402
+import html_to_md  # noqa: E402
 import render  # noqa: E402
 import writer  # noqa: E402
 
@@ -45,12 +47,54 @@ class WriterTests(unittest.TestCase):
         self.assertTrue(all(sum(len(writer._source_xml(s)) for s in g) <= 12_000 or len(g) == 1 for g in groups))
 
     def test_long_transcripts_are_cut_but_verification_uses_the_full_text(self):
-        long_text = 'a ' * 20_000 + 'the last sentence of the interview is here'
+        long_text = 'a ' * writer.MAX_TRANSCRIPT_CHARS + 'the last sentence of the interview is here'
         src = source('r1', 'Gulu', long_text)
         self.assertTrue(src['truncated'])
         self.assertLessEqual(len(src['transcript']), writer.MAX_TRANSCRIPT_CHARS)
         verifier = writer.Verifier([src], ['Gulu'])
         self.assertIsNotNone(verifier.quote({'quote': 'the last sentence of the interview is here', 'recordingId': 'r1'}))
+
+    def test_a_50_minute_transcript_reaches_the_report_whole(self):
+        transcript = 'x' * 50_000 + ' the very last words'
+        src = source('r1', 'Gulu', transcript)
+        self.assertFalse(src['truncated'])
+        self.assertIn('the very last words', writer.location_prompt('Gulu', [src], ''))
+
+    def test_location_summary_keeps_more_than_eight_needs(self):
+        raw = {'needs': [{'title': f'Need {i}', 'recordingIds': ['r1']} for i in range(40)]}
+        summary = writer.clean_location_summary(raw, writer.Verifier([source('r1', 'Gulu', 'text')], ['Gulu']))
+        self.assertEqual(len(summary['needs']), writer.MAX_LOCATION_NEEDS)
+        self.assertGreater(writer.MAX_LOCATION_NEEDS, 8)
+
+    def test_focus_is_the_subject_of_every_stage(self):
+        src = [source('r1', 'Gulu', 'text')]
+        for prompt in (writer.location_prompt('Gulu', src, 'technology and AI'),
+                       writer.merge_prompt('Gulu', [{}], 'technology and AI'),
+                       writer.report_prompt('P', 'All', {}, {'Gulu': {}}, 'technology and AI')):
+            self.assertIn('FOCUSED report', prompt)
+            self.assertIn('<focus>technology and AI</focus>', prompt)
+            self.assertIn('otherUrgentNeeds', prompt)
+            self.assertNotIn('still report other serious needs', prompt)
+        for prompt in (writer.location_prompt('Gulu', src, ''), writer.report_prompt('P', 'All', {}, {'Gulu': {}}, '')):
+            self.assertNotIn('FOCUSED report', prompt)
+            self.assertNotIn('focusRecordingIds', prompt)
+            self.assertNotIn('otherUrgentNeeds', prompt)
+        json.loads(writer.FOCUS_LOCATION_SCHEMA)
+        json.loads(writer.FOCUS_REPORT_SCHEMA)
+
+    def test_focus_count_comes_from_code(self):
+        prompts = []
+
+        def fake_model(prompt, max_tokens):
+            prompts.append(prompt)
+            if 'consolidated community consultation report' in prompt:
+                return {'executiveSummary': ['S'], 'findings': []}
+            return {'summary': 'x', 'focusRecordingIds': ['r1', 'ghost']}
+
+        result = writer.write(fake_model, 'P', 'All', {'overall': {}},
+                              {'Gulu': [source('r1', 'Gulu', 't'), source('r2', 'Gulu', 't')]}, 'radio')
+        self.assertEqual(result['focusRecordingIds'], ['r1'])
+        self.assertIn('"interviewsAboutFocus": 1, "interviewsRead": 2', prompts[-1])
 
     def test_verifier_keeps_verbatim_quotes_fixes_citations_and_drops_invented_ones(self):
         sources = [source('r1', 'Gulu', 'Mother: We walk four hours for water every day.'),
@@ -122,35 +166,125 @@ def aggregated_fixture():
     return {'overall': loc, 'locations': {'Gulu': loc}, 'recordings': [rec]}
 
 
+def several_interviews():
+    """Two interviews in Gulu and one whose location was not recorded."""
+    base = aggregated_fixture()
+    recs = [{**base['recordings'][0], 'assessmentId': f'r{i}', 'fileName': f'{i}.mp3',
+             'location': 'Gulu' if i < 3 else 'Unknown location'} for i in (1, 2, 3)]
+    overall = {**base['overall'], 'recordingCount': 3, 'totalNeeds': 7, 'categories': [('water', 4), ('other', 3)],
+               'sectorInterviews': [('water', 3), ('other', 1)], 'sectorCritical': {'water': 1}}
+    gulu = {**base['overall'], 'recordingCount': 2}
+    return {'overall': overall, 'locations': {'Gulu': gulu, 'Unknown location': base['overall']}, 'recordings': recs}
+
+
 META = {'reportId': 'rep1', 'version': 3, 'scopeLabel': 'All locations', 'trigger': 'manual',
         'generatedAtLabel': '13 Nov 2026', 'focus': 'water', 'batch': None}
 
 
 class RenderTests(unittest.TestCase):
-    def _html(self, written):
-        return render.build_html({'name': 'Prog <1>'}, META, aggregated_fixture(), written,
+    def _html(self, written, focus='', aggregated=None):
+        return render.build_html({'name': 'Prog <1>'}, {**META, 'focus': focus}, aggregated or aggregated_fixture(), written,
                                  lambda r: r['location'], lambda r: '', lambda r: r['createdAt'][:10])
 
-    def test_written_report_has_sections_citations_and_escaping(self):
-        written = {'locations': {},
+    def _written(self):
+        return {'locations': {},
                    'report': {'executiveSummary': ['Summary <b>.'],
                               'findings': [{'title': 'Water is scarce', 'paragraphs': ['Wells are dry.'],
-                                            'quote': {'quote': 'We walk', 'recordingId': 'r1'}, 'recordingIds': ['r1']}],
+                                            'quote': {'quote': 'We walk', 'recordingId': 'R1'}, 'recordingIds': ['R1']}],
                               'locationDifferences': ['Only one place.'], 'conclusion': ['In short.'],
                               'recommendations': [{'title': 'Fix wells', 'detail': 'Now.', 'priority': 'immediate',
-                                                   'recordingIds': ['r1']}],
+                                                   'recordingIds': ['R1']}],
                               'limitations': ['Few interviews']},
                    'verification': {'quotesChecked': 3, 'quotesRemoved': 1}, 'requests': 2}
-        page = self._html(written)
+
+    def test_written_report_has_sections_citations_and_escaping(self):
+        page = self._html(self._written())
         for text in ('Executive summary', '1. Background and method', 'Table 1', 'Figure 1', '2. Key findings',
-                     '2.1 Water is scarce', 'Raised in 1 of 1 interviews', '3. Conclusion', '4. Recommendations',
+                     '2.1 Water is scarce', '3. Conclusion', '4. Recommendations',
                      'Act now', '1. Fix wells:', 'Limitations.</b> Few interviews.', 'Annex: Recordings included',
-                     'href="#R1"', 'id="R1"', 'Focus requested', '2 kept, 1 removed'):
+                     'href="#R1"', 'id="R1"', '2 kept, 1 removed', 'Figure 1: Needs identified, by sector', 'Water &amp; sanitation'):
             self.assertIn(text, page)
+        self.assertNotIn('Focused consultation report', page)
         self.assertNotIn('Differences between locations', page)  # only one location
         self.assertIn('Prog &lt;1&gt;', page)
         self.assertIn('Summary &lt;b&gt;.', page)
         self.assertNotIn('<script', page)
+
+    def test_one_interview_never_shows_counts_of_interviews(self):
+        page = self._html(self._written())
+        for text in ('1 of 1', 'Key findings at a glance', 'Counts such as'):
+            self.assertNotIn(text, page)
+
+    def test_several_interviews_compare_sectors_and_findings(self):
+        written = self._written()
+        finding = written['report']['findings'][0]
+        written['report']['findings'] = [{**finding, 'recordingIds': ['R1', 'R2', 'R3']}, {**finding, 'title': 'Other', 'recordingIds': ['R3']}]
+        page = self._html(written, aggregated=several_interviews())
+        for text in ('Figure 2: Key findings at a glance', 'Raised in 3 of 3 interviews · Gulu', 'width:25.0%', 'width:75.0%',
+                     '<span class="v">3 of 3</span>', '<span class="v">1 of 3</span>', 'The location was not recorded for 1 of them',
+                     '3 interviews · 1 location ·', 'Counts such as', '<td>Not recorded</td>'):
+            self.assertIn(text, page)
+        self.assertLess(page.index('<span>Water'), page.index('<span>Other needs'))
+        self.assertNotIn('Unknown location', page)
+        md = html_to_md.convert(page)
+        for text in ('| Sector | Needs | Critical | Interviews |', '| Water & sanitation | 4 | 1 | 3 of 3 |',
+                     '| Finding | Interviews |', '| 1. Water is scarce – Gulu | 3 of 3 |', '| 2. Other | 1 of 3 |'):
+            self.assertIn(text, md)
+        self.assertNotIn('High, medium or low', md)
+        # Findings that are all in every interview: equal bars say nothing
+        written['report']['findings'][1]['recordingIds'] = ['R1', 'R2', 'R3']
+        self.assertNotIn('Key findings at a glance', self._html(written, aggregated=several_interviews()))
+
+    def test_recording_ids_are_removed_from_prose(self):
+        uid = '0a1b2c3d-1111-4222-8333-444455556666'
+        other = '11111111-2222-4333-8444-555555555555'
+        for text, expected in (
+                (f'Families eat once a day (recording {uid}).', 'Families eat once a day.'),
+                (f'Two groups (recordings {uid}, {other} and {uid}) agree.', 'Two groups agree.'),
+                (f'They said so [{uid}]. Next', 'They said so. Next'),
+                (f'A mother (aged 30, recording {uid}) said', 'A mother (aged 30) said'),
+                (f'A mother (recording {uid}, aged 30) said', 'A mother (aged 30) said'),
+                (f'In recording {uid} people', 'In one interview people'),
+                ('Water is scarce (R1, R12).', 'Water is scarce.'),
+                ('Water is scarce (see interview R3) here', 'Water is scarce here'),
+                ('Call [PII-PERSON-1] (30 people) (Route R1 road)', 'Call [PII-PERSON-1] (30 people) (Route R1 road)'),
+                ('<p>x <a href="#R1">R1</a></p>', '<p>x <a href="#R1">R1</a></p>')):
+            self.assertEqual(writer.strip_recording_ids(text), expected)
+        report = writer.clean_report({'findings': [{'title': 'T (R1)', 'paragraphs': [f'P (recording {uid}).'], 'recordingIds': ['R1']}],
+                                      'recommendations': [{'title': 'Do', 'detail': 'It (R1).'}]},
+                                     writer.Verifier([source('R1', 'Gulu', 'text')], ['Gulu']))
+        self.assertEqual((report['findings'][0]['title'], report['findings'][0]['paragraphs'], report['findings'][0]['recordingIds']),
+                         ('T', ['P.'], ['R1']))
+        self.assertEqual(report['recommendations'][0]['detail'], 'It.')
+
+    def test_one_interview_prompt_asks_for_no_counts(self):
+        one = writer.report_prompt('P', 'All', {'overall': {'recordings': 1}}, {'Gulu': {}}, '')
+        many = writer.report_prompt('P', 'All', {'overall': {'recordings': 8}}, {'Gulu': {}}, '')
+        self.assertIn('only ONE interview', one.replace('\n', ' '))
+        self.assertNotIn('only ONE interview', many)
+        self.assertIn('5 of 8 interviews', many)
+
+    def test_focused_report_looks_different(self):
+        written = self._written()
+        written['focusRecordingIds'] = ['R1']
+        written['plan'] = {'mode': 'only', 'topics': ['technology & AI'], 'frequency': False, 'notApplied': []}
+        written['report']['otherUrgentNeeds'] = ['Food is short.']
+        page = self._html(written, focus='technology & AI')
+        for text in ('Focused consultation report', '<b>Focus:</b> technology &amp; AI', 'This is a focused report on technology &amp; AI',
+                     '3. Other urgent needs outside this focus', '4. Conclusion'):
+            self.assertIn(text, page)
+        self.assertNotIn('Needs identified, by sector', page)
+
+    def test_markdown_download_has_the_whole_report(self):
+        md = html_to_md.convert(self._html(self._written(), focus='water'))
+        for text in ('# Prog \\<1>', '## Executive summary', 'Summary \\<b>.', '### 2.1 Water is scarce', 'Wells are dry.',
+                     '| Location | Interviews | Needs identified | Critical needs |', '| --- | ---: | ---: | ---: |',
+                     '> “We walk”', '> — Interview R1, Gulu',
+                     '**Limitations.** Few interviews.', '**1. Fix wells:** Now.', '## Annex: Recordings included',
+                     '| **R1** | a.mp3 | Gulu |', '> **Focus:** water'):
+            self.assertIn(text, md)
+        for text in ('<p', '<div', 'font-family', '&amp;', '&ldquo;'):
+            self.assertNotIn(text, md)
 
     def test_figures_only_fallback_explains_itself(self):
         page = self._html(None)
@@ -237,6 +371,36 @@ class AsyncGenerationTests(unittest.TestCase):
         response = self.rg._get_report_html({'headers': {}}, 'p', 'rep')
         self.assertEqual(response['statusCode'], 409)
 
+    def test_claude_gets_annex_numbers_not_database_ids(self):
+        recordings = [{**self.recording, 'assessmentId': i} for i in ('uuid-1', 'uuid-2')]
+        aggregated = {'entries': [(r, {'needs': []}) for r in recordings], 'recordings': recordings,
+                      'overall': self.rg._summarise([]), 'locations': {}}
+        with patch.object(self.rg, '_read_transcript', return_value='t'), \
+             patch.object(self.rg.writer, 'write') as write:
+            self.rg._write_analysis({'name': 'P'}, {'reportId': 'rep'}, aggregated)
+        sources = write.call_args.args[4]['Gulu']
+        self.assertEqual([s['id'] for s in sources], ['R1', 'R2'])
+        self.assertFalse(any('uuid' in writer._source_xml(s) for s in sources))
+
+    def test_old_versions_are_shown_without_database_ids(self):
+        self.tables['programs'].get_item.return_value = {'Item': {'status': 'ready', 's3Key': 'k'}}
+        event = {'httpMethod': 'GET', 'resource': '/programs/{programId}/reports/{reportId}', 'headers': {},
+                 'pathParameters': {'programId': 'p', 'reportId': 'rep'}}
+        page = '<p>Severe (recording 0a1b2c3d-1111-4222-8333-444455556666).</p>'
+        with patch.object(self.rg, 'read_s3_text', return_value=page):
+            self.assertEqual(self.rg.lambda_handler(event, None)['body'], '<p>Severe.</p>')
+
+    def test_report_downloads_as_markdown(self):
+        self.tables['programs'].get_item.return_value = {'Item': {'status': 'ready', 's3Key': 'k'}}
+        event = {'httpMethod': 'GET', 'resource': '/programs/{programId}/reports/{reportId}', 'headers': {},
+                 'pathParameters': {'programId': 'p', 'reportId': 'rep'}, 'queryStringParameters': {'format': 'md'}}
+        with patch.object(self.rg, 'read_s3_text', return_value='<h1>Report</h1><p>Text</p>'):
+            response = self.rg.lambda_handler(event, None)
+            self.assertEqual(response['body'], '# Report\n\nText\n')
+            self.assertIn('text/markdown', response['headers']['Content-Type'])
+            html = self.rg.lambda_handler({**event, 'queryStringParameters': None}, None)
+            self.assertEqual(html['headers']['Content-Type'], 'text/html')
+
     def test_post_returns_202_with_focus(self):
         event = {'httpMethod': 'POST', 'resource': '/programs/{programId}/reports', 'pathParameters': {'programId': 'p'},
                  'headers': {}, 'requestContext': {'authorizer': {'claims': {'sub': 's', 'name': 'A'}}},
@@ -282,11 +446,11 @@ class AsyncGenerationTests(unittest.TestCase):
         def fake_converse(client, model, prompt, max_tokens=0):
             calls.append(max_tokens)
             if len(calls) == 1:
-                raise self.rg.ReplyTooLongError('cut off')
+                raise common.ReplyTooLongError('cut off')
             return '{"ok": true}'
 
-        self.rg.converse_text = fake_converse
-        self.assertEqual(self.rg._call_claude('prompt', 8000), {'ok': True})
+        with patch.object(common, 'converse_text', fake_converse):
+            self.assertEqual(self.rg._call_claude('prompt', 8000), {'ok': True})
         self.assertEqual(calls, [8000, 16000])
 
     def test_legacy_versions_read_as_ready(self):

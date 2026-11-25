@@ -1,8 +1,10 @@
-﻿"""Translator Lambda — AWS Translate, with a Claude fallback for unsupported languages (e.g. Burmese, Kurdish)."""
+"""Translator Lambda — AWS Translate, with a Claude fallback for unsupported languages (e.g. Burmese, Kurdish)."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import boto3
+from botocore.config import Config
 
 from common import (
     DEFAULT_CLAUDE_MODEL_ID,
@@ -12,6 +14,7 @@ from common import (
     read_s3_text,
     require_assessment_id,
     set_assessment_status,
+    split_text,
     write_s3_text,
 )
 
@@ -21,7 +24,9 @@ CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
 translate_client = boto3.client('translate')
-bedrock_client = boto3.client('bedrock-runtime')
+# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
+bedrock_client = boto3.client('bedrock-runtime', config=Config(
+    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
 dynamodb = boto3.resource('dynamodb')
 
 # Transcribe language code -> AWS Translate source code
@@ -39,6 +44,10 @@ LANGUAGE_NAMES = {
 }
 
 TRANSLATE_MAX_BYTES = 5000
+# Claude translates a long transcript in pieces, so no reply can reach the output limit
+CLAUDE_PIECE_CHARS = 6_000
+CLAUDE_MAX_TOKENS = 8_000
+MAX_PARALLEL_CALLS = 4
 
 
 def _chunk_text(text, max_bytes=TRANSLATE_MAX_BYTES):
@@ -67,11 +76,17 @@ def _translate_with_aws(text, source_lang):
 
 
 def _translate_with_claude(text, language_name):
-    prompt = (
-        f'Translate the following {language_name} text to English. '
-        f'Preserve speaker labels. Only output the translation, nothing else.\n\n{text}'
-    )
-    return converse_text(bedrock_client, CLAUDE_MODEL_ID, prompt)
+    def translate(piece):
+        if not piece.strip():
+            return ''
+        prompt = (
+            f'Translate the following {language_name} text to English. '
+            f'Preserve speaker labels. Only output the translation, nothing else.\n\n{piece}'
+        )
+        return converse_text(bedrock_client, CLAUDE_MODEL_ID, prompt, max_tokens=CLAUDE_MAX_TOKENS).strip()
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_CALLS) as pool:
+        return '\n'.join(pool.map(translate, split_text(text, CLAUDE_PIECE_CHARS)))
 
 
 def lambda_handler(event, context):

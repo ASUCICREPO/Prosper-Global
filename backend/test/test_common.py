@@ -207,7 +207,7 @@ class ReportAggregationTests(unittest.TestCase):
         self.assertIn('Mobile clinic', html_out)
         self.assertIn('Consultation report v2', html_out)
         self.assertIn('2 of 3', html_out)  # food raised in 2 of 3 interviews (Figure 1)
-        self.assertIn('2 locations (Bukavu, Goma). Each', html_out)
+        self.assertIn('2 locations (Bukavu; Goma). Each', html_out)
 
     def test_no_processed_recordings(self):
         self.rg._load_extracted = lambda rs: []

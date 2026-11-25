@@ -81,3 +81,15 @@ export function formatDayRange(from?: string, to?: string): string {
   const left = a.toLocaleDateString('en-GB', sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
   return `${left} – ${formatDay(to)}`;
 }
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Local calendar day as YYYY-MM-DD (what <input type="date"> uses). */
+export function localDay(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** File name with the local date and time in front: "2026-11-23_143012_interview.mp3". */
+export function timestampedFileName(name: string, d: Date = new Date()): string {
+  return `${localDay(d)}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${name}`;
+}
