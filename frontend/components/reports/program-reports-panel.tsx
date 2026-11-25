@@ -25,7 +25,7 @@ import { useProgramReports } from '@/hooks/use-reports';
 import { errorMessage } from '@/lib/api-client';
 import { isProcessed } from '@/lib/constants/pipeline';
 import { EMPTY_FILTERS, MAX_FOCUS_LENGTH, generateReport, recordingsMatching, reportLabel } from '@/lib/services/reports';
-import { cn, formatDateTime } from '@/lib/utils';
+import { cn, formatDateTime, localDay } from '@/lib/utils';
 import type { ProgramDetail, ReportFilters } from '@/types';
 import { reportHref } from '@/lib/routes';
 
@@ -54,6 +54,10 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
     return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [processed]);
 
+  // Latest selectable day: today. Upload dates are stored in UTC, so a recording uploaded this
+  // evening in the Americas can already carry tomorrow's date; it must stay selectable.
+  const maxDay = program.recordings.reduce((max, r) => (r.uploadDate && r.uploadDate > max ? r.uploadDate : max), localDay());
+  const dateInFuture = filters.dateFrom > maxDay || filters.dateTo > maxDay;
   const dateRangeInvalid = !!filters.dateFrom && !!filters.dateTo && filters.dateFrom > filters.dateTo;
   const hasFilters = filters.locations.length > 0 || !!filters.dateFrom || !!filters.dateTo;
   const hasFocus = focus.trim().length > 0;
@@ -95,11 +99,12 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
         <CardContent className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <h3 className="flex items-center gap-2 font-semibold">
-              <FileBarChart className="size-4 text-primary" aria-hidden="true" /> Consolidated report
+              <FileBarChart className="size-4 text-primary" aria-hidden="true" /> Latest consolidated report
             </h3>
             <p className="mt-1 max-w-xl text-sm text-muted-foreground">
               Written by AI from every processed, anonymized interview in the program, with a section per location; all figures are counted
               exactly. A new version is created automatically once all recordings in an upload have finished — one version per upload.
+              Reports you make with filters or a focus are in the version history below.
             </p>
             {generatingCount > 0 && (
               <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-primary" data-testid="reports-generating">
@@ -117,14 +122,14 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
           </div>
           {latestAllReport ? (
             <div className="rounded-md border border-divider bg-subtle p-4 sm:w-72">
-              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Latest version</p>
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Whole program</p>
               <p className="mt-1 font-semibold">v{latestAllReport.version}</p>
               <p className="text-xs text-muted-foreground">
                 {formatDateTime(latestAllReport.generatedAt)} · {latestAllReport.recordingCount} recordings
               </p>
               <Button size="sm" className="mt-3 w-full" asChild>
                 <Link href={reportHref(latestAllReport)}>
-                  <Eye /> View latest
+                  <Eye /> View consolidated report
                 </Link>
               </Button>
             </div>
@@ -140,7 +145,7 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
           <div>
             <AlertTitle>
               {newSinceLatest} processed recording
-              {newSinceLatest === 1 ? '' : 's'} not in the latest version
+              {newSinceLatest === 1 ? '' : 's'} not in the latest consolidated report
             </AlertTitle>
             <AlertDescription>Generate a report below with no filters to include them.</AlertDescription>
           </div>
@@ -220,9 +225,9 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
                   id="report-date-from"
                   type="date"
                   value={filters.dateFrom}
-                  max={filters.dateTo || undefined}
+                  max={filters.dateTo && filters.dateTo < maxDay ? filters.dateTo : maxDay}
                   onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
-                  aria-invalid={dateRangeInvalid}
+                  aria-invalid={dateRangeInvalid || dateInFuture}
                 />
               </div>
               <div>
@@ -234,8 +239,9 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
                   type="date"
                   value={filters.dateTo}
                   min={filters.dateFrom || undefined}
+                  max={maxDay}
                   onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
-                  aria-invalid={dateRangeInvalid}
+                  aria-invalid={dateRangeInvalid || dateInFuture}
                 />
               </div>
               {(filters.dateFrom || filters.dateTo) && (
@@ -245,7 +251,9 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
               )}
             </div>
             <p className="mt-1.5 text-xs text-muted-foreground">
-              {dateRangeInvalid ? (
+              {dateInFuture ? (
+                <span className="text-destructive">Choose dates up to today.</span>
+              ) : dateRangeInvalid ? (
                 <span className="text-destructive">The start date must be on or before the end date.</span>
               ) : (
                 'Recordings uploaded between these dates (inclusive).'
@@ -264,11 +272,14 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
               maxLength={MAX_FOCUS_LENGTH}
               value={focus}
               onChange={(e) => setFocus(e.target.value)}
-              placeholder="e.g. Water access and children’s health"
+              placeholder="e.g. Food security · or: All needs, with extra attention to water and agriculture"
               data-testid="report-focus-input"
             />
             <p className="mt-1.5 flex justify-between gap-3 text-xs text-muted-foreground">
-              <span>The report gives this topic extra depth but still covers other serious needs.</span>
+              <span>
+                Name a topic to report only on it, or ask for all needs with extra attention to some, or how often themes come up. Covers this
+                program only; use the filters above for locations and dates.
+              </span>
               <span className="shrink-0 tabular-nums">
                 {focus.length}/{MAX_FOCUS_LENGTH}
               </span>
@@ -296,7 +307,7 @@ export default function ProgramReportsPanel({ program }: { program: ProgramDetai
               )}
               <Button
                 onClick={handleGenerate}
-                disabled={generating || matching.length === 0 || dateRangeInvalid}
+                disabled={generating || matching.length === 0 || dateRangeInvalid || dateInFuture}
                 data-testid="generate-report-btn"
               >
                 {generating ? <Loader2 className="animate-spin" /> : <Sparkles />}

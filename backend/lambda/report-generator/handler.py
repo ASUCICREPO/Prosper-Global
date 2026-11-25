@@ -23,7 +23,7 @@ Modes:
   POST /programs/{programId}/reports/{reportId}/retry  rebuild a failed version in place
   {mode: 'buildReport', programId, reportId}     (async self-invocation) write + render one version
   GET  /programs/{programId}/reports            list versions
-  GET  /programs/{programId}/reports/{reportId} report HTML
+  GET  /programs/{programId}/reports/{reportId} report HTML (?format=md: editable Markdown)
   GET  /reports                                  all program reports (?programId=)
 
 Decision: async generation | writing 100+ interviews takes minutes; API Gateway allows 29s.
@@ -46,18 +46,18 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+import html_to_md
 import render
 import writer
 
 from common import (
     BATCH_SK_PREFIX,
     DEFAULT_CLAUDE_MODEL_ID,
-    ReplyTooLongError,
     PROCESSED_STATUSES,
     PROGRAM_SK,
     REPORT_SK_PREFIX,
     clean_text,
-    converse_text,
+    converse_json,
     create_response,
     error_response,
     get_caller,
@@ -68,7 +68,6 @@ from common import (
     log_warning,
     now_iso,
     parse_json_body,
-    parse_model_json,
     query_program_recordings,
     read_s3_json,
     read_s3_text,
@@ -99,7 +98,6 @@ DEMOGRAPHIC_KEYS = (
     ('elderly', 'Elderly'), ('disabled', 'People with disabilities'),
 )
 MAX_QUOTES_PER_LOCATION = 6
-MAX_REPLY_TOKENS = 32000  # retry ceiling for a cut-off reply (Sonnet allows more)
 
 
 # ─── Aggregation ────────────────────────────────────────────────────────────
@@ -126,6 +124,7 @@ def _summarise(entries):
     """Aggregate a list of (recording, extracted) pairs."""
     categories = Counter()
     sector_interviews = Counter()  # interviews raising at least one need in the sector
+    sector_critical = Counter()
     severities = Counter()
     demographics = Counter()
     quotes, urgent, recommendations = [], [], []
@@ -133,6 +132,8 @@ def _summarise(entries):
         for need in data.get('needs', []):
             categories[need.get('category', 'other')] += 1
             severities[need.get('severity', 'low')] += 1
+        sector_critical.update(need.get('category', 'other') for need in data.get('needs', [])
+                               if need.get('severity') == 'critical')
         sector_interviews.update({need.get('category', 'other') for need in data.get('needs', [])})
         for key, _label in DEMOGRAPHIC_KEYS:
             value = (data.get('demographics') or {}).get(key, 0)
@@ -145,6 +146,7 @@ def _summarise(entries):
         'recordingCount': len(entries),
         'categories': categories.most_common(),
         'sectorInterviews': sector_interviews.most_common(),
+        'sectorCritical': dict(sector_critical),
         'severities': {s: severities.get(s, 0) for s in SEVERITIES},
         'demographics': {k: demographics.get(k, 0) for k, _ in DEMOGRAPHIC_KEYS},
         'urgentIssues': list(dict.fromkeys(urgent)),
@@ -320,20 +322,7 @@ def generate_report(program_id, filters=None, generated_by='', trigger='manual',
 
 
 def _call_claude(prompt, max_tokens):
-    """One Claude request returning JSON. A malformed reply is retried once; a reply cut off
-    at the token limit is retried once with twice the room."""
-    for attempt in (1, 2):
-        try:
-            return parse_model_json(converse_text(bedrock_client, CLAUDE_MODEL_ID, prompt, max_tokens=max_tokens))
-        except ReplyTooLongError:
-            if attempt == 2:
-                raise
-            log_warning('Claude reply was cut off; retrying with more room', maxTokens=max_tokens)
-            max_tokens = min(max_tokens * 2, MAX_REPLY_TOKENS)
-        except ValueError:  # includes json.JSONDecodeError
-            if attempt == 2:
-                raise
-            log_warning('Claude returned invalid JSON; retrying')
+    return converse_json(bedrock_client, CLAUDE_MODEL_ID, prompt, max_tokens)
 
 
 def _read_transcript(recording_id):
@@ -348,18 +337,20 @@ def _prompt_stats(aggregated):
     def compact(summary):
         return {'recordings': summary['recordingCount'], 'needs': summary['totalNeeds'],
                 'interviewsBySector': dict(summary['sectorInterviews']),
-                'needsBySeverity': summary['severities'], 'needsBySector': dict(summary['categories']),
-                'peopleMentioned': summary['demographics']}
+                # People counts are left out: they come from single remarks and can't be added up across interviews
+                'needsBySeverity': summary['severities'], 'needsBySector': dict(summary['categories'])}
     return {'overall': compact(aggregated['overall']),
             'byLocation': {loc: compact(s) for loc, s in aggregated['locations'].items()}}
 
 
 def _write_analysis(program, item, aggregated):
     """Claude's written analysis, or None when it cannot be produced (figures-only report)."""
+    # Claude sees and cites R1, R2… (the annex numbers), never the recordings' database ids
+    labels = render.recording_labels(aggregated['recordings'])
     sources = defaultdict(list)
     for rec, extracted in aggregated['entries']:
         sources[recording_location(rec)].append(writer.interview_source(
-            rec['assessmentId'], recording_location(rec), recording_date(rec), extracted,
+            labels[rec['assessmentId']], recording_location(rec), recording_date(rec), extracted,
             _read_transcript(rec['assessmentId'])))
     try:
         return writer.write(_call_claude, program.get('name', 'Program'), item.get('scopeLabel', ''),
@@ -479,7 +470,9 @@ def build_report(program_id, report_id):
                     log_warning('Failed to mark recording reported', assessmentId=rec['assessmentId'], error=str(err))
     log_info('Report ready', programId=program_id, reportId=report_id, analysis='written' if written else 'figures',
              recordingCount=len(aggregated['recordings']),
-             **({'aiRequests': written['requests'], **written['verification']} if written else {}))
+             **({'aiRequests': written['requests'], **written['verification'],
+                **{f'figures{k.title()}': v if isinstance(v, int) else len(v)
+                   for k, v in (written.get('figures') or {}).items()}} if written else {}))
     return {'reportId': report_id, 'status': STATUS_READY}
 
 
@@ -674,7 +667,7 @@ def _sorted_reports(items):
     return sorted((report_view(i) for i in items), key=lambda r: r['generatedAt'], reverse=True)
 
 
-def _get_report_html(event, program_id, report_id):
+def _get_report_html(event, program_id, report_id, report_format='html'):
     item = dynamodb.Table(PROGRAMS_TABLE).get_item(
         Key={'programId': program_id, 'sk': f'{REPORT_SK_PREFIX}{report_id}'}).get('Item')
     if not item:
@@ -683,7 +676,11 @@ def _get_report_html(event, program_id, report_id):
     if status != STATUS_READY:
         message = 'This report is still being written.' if status == STATUS_GENERATING else (item.get('error') or 'This report failed.')
         return error_response(409, message, event)
-    return create_response(200, read_s3_text(s3_client, BUCKET_NAME, item['s3Key']), event, content_type='text/html')
+    # Versions written before Claude was given R1, R2… can name database ids in their sentences
+    page = writer.strip_recording_ids(read_s3_text(s3_client, BUCKET_NAME, item['s3Key']))
+    if report_format == 'md':
+        return create_response(200, html_to_md.convert(page), event, content_type='text/markdown; charset=utf-8')
+    return create_response(200, page, event, content_type='text/html')
 
 
 def _handle_api(event):
@@ -728,7 +725,7 @@ def _handle_api(event):
         return create_response(202, report, event)
 
     if resource == '/programs/{programId}/reports/{reportId}' and method == 'GET':
-        return _get_report_html(event, program_id, params.get('reportId', ''))
+        return _get_report_html(event, program_id, params.get('reportId', ''), query.get('format', 'html'))
 
     if resource == '/reports' and method == 'GET':
         items = _scan_reports()

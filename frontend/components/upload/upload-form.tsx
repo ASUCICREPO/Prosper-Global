@@ -11,7 +11,8 @@
  * Interview date: optional, per file in the table. Upload date: today, recorded
  * automatically (shown read-only) — it is what report date filters use.
  * The uploader is the signed-in Cognito user (recorded server-side from the token).
- * One file → its recording page; several → the program page.
+ * Decision: no redirect when an upload finishes | the user may be doing something else by
+ * then; the notification has an Open button instead, and finished rows link to their page.
  */
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
@@ -31,7 +32,7 @@ import { SUPPORTED_LANGUAGES, languageLabel, type SupportedLanguage } from '@/li
 import { normaliseProgramName } from '@/lib/services/programs';
 import { completeUploadBatch } from '@/lib/services/reports';
 import { newBatchId, startPipelineSafely, uploadRecording } from '@/lib/services/uploads';
-import { cn, formatBytes } from '@/lib/utils';
+import { cn, formatBytes, localDay } from '@/lib/utils';
 import { programHref, recordingHref } from '@/lib/routes';
 
 type FileStatus = 'ready' | 'uploading' | 'done' | 'not-started' | 'failed' | 'invalid';
@@ -40,7 +41,7 @@ interface QueuedFile {
   file: File;
   status: FileStatus;
   error?: string;
-  /** Set once the file is stored, so a 'not-started' row can link to its page */
+  /** Set once the file is stored, so its row can link to its page */
   recordingId?: string;
   /** Optional interview date for this file */
   date: string;
@@ -101,6 +102,8 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [programError, setProgramError] = useState<string | null>(null);
+  /** Program of the last finished upload — shown as a link next to the upload button */
+  const [finishedProgramId, setFinishedProgramId] = useState('');
 
   // Coming from a program page (?programId=…): prefill that program's name once loaded
   useEffect(() => {
@@ -123,6 +126,8 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
 
   const ready = queue.filter((q) => q.status === 'ready');
   const invalid = queue.filter((q) => q.status === 'invalid');
+  const maxInterviewDay = localDay();
+  const hasFutureDate = ready.some((q) => q.date > maxInterviewDay);
   const readyBytes = ready.reduce((sum, q) => sum + q.file.size, 0);
   const step: 1 | 2 | 3 = uploading ? 3 : queue.length ? 2 : 1;
 
@@ -151,7 +156,7 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
       document.getElementById('program')?.focus();
       return;
     }
-    if (ready.length === 0) return;
+    if (ready.length === 0 || hasFutureDate) return;
 
     setUploading(true);
     setProgress(0);
@@ -219,10 +224,13 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
       return;
     }
     if (failures.length) toast.warning(`${failures.length} file(s) failed`, { description: failures.join('\n') });
+    setFinishedProgramId(uploadedProgramId);
+    const target = ids.length === 1 && toSend.length === 1 ? recordingHref(ids[0]) : programHref(uploadedProgramId);
     toast.success(ids.length === 1 ? 'Upload complete — processing started' : `${ids.length} files uploaded — processing started`, {
       description: 'One summary report version is created when all of them have finished.',
+      action: { label: 'Open', onClick: () => router.push(target) },
+      duration: 15_000,
     });
-    router.push(ids.length === 1 && toSend.length === 1 ? recordingHref(ids[0]) : programHref(uploadedProgramId));
   };
 
   return (
@@ -401,6 +409,11 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
                         <p className="truncate font-mono text-[13px]" title={q.file.name}>
                           {q.file.name}
                         </p>
+                        {q.status === 'done' && q.recordingId && (
+                          <Link href={recordingHref(q.recordingId)} className="mt-1 inline-block text-xs font-medium text-primary underline">
+                            Open
+                          </Link>
+                        )}
                         {q.error && (
                           <p className={cn('mt-1 flex gap-1.5 text-xs', q.status === 'not-started' ? 'text-warning' : 'text-destructive')}>
                             <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" /> {q.error}
@@ -416,14 +429,19 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
                         {q.status === 'invalid' ? (
                           <span className="text-muted-foreground">—</span>
                         ) : (
-                          <Input
-                            type="date"
-                            value={q.date}
-                            onChange={(e) => setFileDate(q.key, e.target.value)}
-                            disabled={q.status !== 'ready' || uploading}
-                            className="h-9 w-40"
-                            aria-label={`Interview date for ${q.file.name}`}
-                          />
+                          <>
+                            <Input
+                              type="date"
+                              value={q.date}
+                              max={maxInterviewDay}
+                              onChange={(e) => setFileDate(q.key, e.target.value)}
+                              disabled={q.status !== 'ready' || uploading}
+                              className="h-9 w-40"
+                              aria-label={`Interview date for ${q.file.name}`}
+                              aria-invalid={q.date > maxInterviewDay}
+                            />
+                            {q.date > maxInterviewDay && <p className="mt-1 text-xs text-destructive">Can’t be in the future.</p>}
+                          </>
                         )}
                       </td>
                       <td className="px-3 py-3.5 whitespace-nowrap text-muted-foreground">{formatBytes(q.file.size)}</td>
@@ -474,9 +492,13 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
           </p>
           <div className="flex gap-2.5">
             <Button type="button" variant="outline" asChild>
-              <Link href={initialProgramId ? programHref(initialProgramId) : '/programs'}>Cancel</Link>
+              {finishedProgramId && !uploading ? (
+                <Link href={programHref(finishedProgramId)}>Go to program</Link>
+              ) : (
+                <Link href={initialProgramId ? programHref(initialProgramId) : '/programs'}>Cancel</Link>
+              )}
             </Button>
-            <Button type="submit" disabled={uploading || ready.length === 0} data-testid="upload-submit-btn">
+            <Button type="submit" disabled={uploading || ready.length === 0 || hasFutureDate} data-testid="upload-submit-btn">
               {uploading && <Loader2 className="animate-spin" />}
               {uploading ? 'Uploading…' : ready.length ? `Upload ${ready.length} file${ready.length === 1 ? '' : 's'}` : 'Upload files'}
             </Button>
@@ -487,6 +509,7 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
             <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" /> What gets sent with each file
           </summary>
           <ul className="mt-2 ml-5 list-disc space-y-1 text-muted-foreground">
+            <li>File name: the original name with the upload date and time in front</li>
             <li>Program: {program?.name ?? (programName.trim() || '—')}</li>
             <li>Location: {location.trim() || 'detected from the interview'}</li>
             <li>Language: {language ? languageLabel(language) : 'detected automatically'}</li>

@@ -16,6 +16,7 @@ export const SECTOR_LABELS: Record<string, string> = {
   education: 'Education',
   protection: 'Protection',
   livelihood: 'Livelihoods & cash',
+  other: 'Other needs',
 };
 
 export function sectorLabel(category: string): string {

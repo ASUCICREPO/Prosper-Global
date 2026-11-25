@@ -211,7 +211,8 @@ export class AcornApiStack extends Stack {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'translator')),
-      timeout: Duration.seconds(120),
+      timeout: Duration.minutes(15), // long recordings need several Claude calls
+      memorySize: 512,
       architecture: lambdaArch,
       layers: [commonLayer],
       environment: {
@@ -244,7 +245,8 @@ export class AcornApiStack extends Stack {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'redactor')),
-      timeout: Duration.seconds(120),
+      timeout: Duration.minutes(15), // long recordings need several Claude calls
+      memorySize: 512,
       architecture: lambdaArch,
       layers: [commonLayer],
       environment: {
@@ -286,7 +288,8 @@ export class AcornApiStack extends Stack {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'extractor')),
-      timeout: Duration.seconds(120),
+      timeout: Duration.minutes(15), // long recordings need several Claude calls
+      memorySize: 512,
       architecture: lambdaArch,
       layers: [commonLayer],
       environment: {

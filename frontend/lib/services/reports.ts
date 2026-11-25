@@ -67,6 +67,11 @@ export function getReportHtml(programId: string, reportId: string): Promise<stri
   return apiClient.getText(`/programs/${encodeURIComponent(programId)}/reports/${encodeURIComponent(reportId)}`);
 }
 
+/** The same report as editable Markdown. */
+export function getReportMarkdown(programId: string, reportId: string): Promise<string> {
+  return apiClient.getText(`/programs/${encodeURIComponent(programId)}/reports/${encodeURIComponent(reportId)}?format=md`);
+}
+
 /** Recordings a report with these filters would include (mirrors the backend rules: dates are upload dates). */
 export function recordingsMatching(recordings: Recording[], filters: ReportFilters): Recording[] {
   const wanted = new Set(filters.locations.map((l) => l.toLowerCase()));
@@ -93,7 +98,7 @@ export function reportFileName(report: Pick<ProgramReport, 'programName' | 'scop
       .replace(/^-|-$/g, '')
       .slice(0, 60) || 'report';
   const scope = report.scope === 'program' ? 'all-locations' : slug(report.scopeLabel);
-  return `${slug(report.programName)}-${scope}-v${report.version}.html`;
+  return `${slug(report.programName)}-${scope}-v${report.version}.md`;
 }
 
 // ─── Browser file actions ───────────────────────────────────────────────────
@@ -102,9 +107,10 @@ function htmlBlobUrl(html: string): string {
   return URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
 }
 
-/** Download a report as a standalone .html file. */
-export async function downloadReport(report: ProgramReport, html?: string): Promise<void> {
-  const url = htmlBlobUrl(html ?? (await getReportHtml(report.programId, report.id)));
+/** Download a report as an editable Markdown (.md) file. */
+export async function downloadReport(report: ProgramReport): Promise<void> {
+  const markdown = await getReportMarkdown(report.programId, report.id);
+  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = reportFileName(report);
