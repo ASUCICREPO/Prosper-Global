@@ -9,6 +9,7 @@ import json
 import os
 import re
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import boto3
 from botocore.config import Config
@@ -118,6 +119,23 @@ def _handle_get_status(event):
         return error_response(500, 'Internal server error', event)
 
 
+# The furthest-ahead time zone is UTC+14: "today" for any uploader is never later than this
+MAX_UTC_OFFSET = timedelta(hours=14)
+
+
+def _interview_date_problem(value):
+    """Optional YYYY-MM-DD interview date; never in the future."""
+    if not value:
+        return None
+    try:
+        day = datetime.strptime(value, '%Y-%m-%d').date()
+    except ValueError:
+        return 'Interview date must be in YYYY-MM-DD format'
+    if day > (datetime.now(timezone.utc) + MAX_UTC_OFFSET).date():
+        return 'Interview date cannot be in the future'
+    return None
+
+
 def _validation_error(body):
     file_name = body.get('fileName', '')
     content_type = body.get('contentType', '')
@@ -130,6 +148,8 @@ def _validation_error(body):
         return 'metadata must be an object'
     if not clean_text(body.get('programName'), 120) and not clean_text(body.get('programId'), 100):
         return 'programName is required'
+    if problem := _interview_date_problem(clean_text(metadata.get('date'), 20)):
+        return problem
     batch_id = body.get('batchId', '')
     if batch_id and (not isinstance(batch_id, str) or not BATCH_ID_PATTERN.fullmatch(batch_id)):
         return 'batchId must be 8-64 letters, digits or dashes'

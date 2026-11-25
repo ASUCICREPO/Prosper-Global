@@ -381,6 +381,10 @@ def converse_text(bedrock_client, model_id: str, prompt: str, max_tokens: int = 
         messages=[{'role': 'user', 'content': [{'text': prompt}]}],
         inferenceConfig={'maxTokens': max_tokens, 'temperature': temperature},
     )
+    usage = response.get('usage') or {}
+    # Token use per request, so context-window use can be read straight from the logs
+    log_info('Claude usage', model=model_id, inputTokens=usage.get('inputTokens'),
+             outputTokens=usage.get('outputTokens'), maxTokens=max_tokens, stopReason=response.get('stopReason'))
     if response.get('stopReason') == 'max_tokens':
         # A cut-off reply is unusable JSON; say so plainly so callers can retry with more room
         raise ReplyTooLongError(f'Claude reply was cut off at {max_tokens} tokens')
@@ -391,12 +395,73 @@ class ReplyTooLongError(ValueError):
     """The model reached max_tokens before finishing its reply."""
 
 
+# An object, or an array of objects/arrays/nothing — not "[PII-PERSON-1]" or "[1]" in prose
+_JSON_START = re.compile(r'\{\s*["}]|\[\s*[\[{\]]')
+
+
 def parse_model_json(text: str):
-    """Parse JSON from a model reply, tolerating ```json fences around it."""
-    cleaned = text.strip()
-    if cleaned.startswith('```'):
-        first_newline = cleaned.find('\n')
-        cleaned = cleaned[first_newline + 1:] if first_newline != -1 else cleaned[3:]
-        if cleaned.rstrip().endswith('```'):
-            cleaned = cleaned.rstrip()[:-3]
-    return json.loads(cleaned.strip())
+    """Parse JSON from a model reply, tolerating ```json fences and prose around it.
+
+    Decision: accept explained replies | on long inputs Claude sometimes explains itself
+      before the JSON; rejecting those replies silently lost whole redaction checks.
+    """
+    cleaned = re.sub(r'^```[a-zA-Z]*|```$', '', text.strip()).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError as err:
+        first_error = err
+    decoder = json.JSONDecoder()
+    best, best_length, position = None, 0, 0
+    while match := _JSON_START.search(text, position):
+        try:
+            value, end = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            position = match.start() + 1
+            continue
+        if end - match.start() > best_length:
+            best, best_length = value, end - match.start()
+        position = end
+    if not best_length:
+        raise first_error
+    return best
+
+
+MAX_REPLY_TOKENS = 32_000  # retry ceiling for a cut-off reply
+
+
+def converse_json(bedrock_client, model_id: str, prompt: str, max_tokens: int = 4096, ceiling: int = MAX_REPLY_TOKENS):
+    """One Claude request returning parsed JSON. A malformed reply is retried once; a reply
+    cut off at the token limit is retried once with twice the room."""
+    for attempt in (1, 2):
+        try:
+            return parse_model_json(converse_text(bedrock_client, model_id, prompt, max_tokens=max_tokens))
+        except ReplyTooLongError:
+            if attempt == 2:
+                raise
+            log_warning('Claude reply was cut off; retrying with more room', maxTokens=max_tokens)
+            max_tokens = min(max_tokens * 2, ceiling)
+        except ValueError:  # includes json.JSONDecodeError
+            if attempt == 2:
+                raise
+            log_warning('Claude returned invalid JSON; retrying')
+            # Replies are near-deterministic (temperature 0): the same prompt would fail the same way
+            prompt += '\n\nReply with the JSON only: no explanation and no text before or after it.'
+
+
+def split_text(text: str, max_chars: int) -> list[str]:
+    """Split text into pieces of at most max_chars, at a line, sentence or word break.
+    ''.join(pieces) == text: nothing is dropped or repeated."""
+    pieces, start = [], 0
+    while len(text) - start > max_chars:
+        window = text[start:start + max_chars]
+        cut = window.rfind('\n') + 1
+        if cut < max_chars // 2:
+            cut = max(window.rfind(mark) + len(mark) if mark in window else 0 for mark in ('. ', '? ', '! '))
+        if cut < max_chars // 2:
+            cut = window.rfind(' ') + 1
+        cut = cut or max_chars
+        pieces.append(window[:cut])
+        start += cut
+    if text[start:] or not pieces:
+        pieces.append(text[start:])
+    return pieces

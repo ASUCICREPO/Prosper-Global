@@ -124,7 +124,8 @@ export default function ReportVersionsTable({
           onClick={() => handleDownload(report)}
           disabled={downloadingId === report.id}
           data-testid={`report-download-${report.id}`}
-          aria-label={`Download version ${report.version}`}
+          aria-label={`Download version ${report.version} as Markdown`}
+          title="Editable Markdown (.md) file"
         >
           {downloadingId === report.id ? <Loader2 className="animate-spin" /> : <Download />} Download
         </Button>

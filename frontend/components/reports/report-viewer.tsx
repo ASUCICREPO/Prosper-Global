@@ -211,15 +211,16 @@ export default function ReportViewer({ programId, reportId }: { programId: strin
                 disabled={!report}
                 onClick={() =>
                   report &&
-                  downloadReport(report, html).catch((err) =>
+                  downloadReport(report).catch((err) =>
                     toast.error('Download failed', {
                       description: errorMessage(err),
                     }),
                   )
                 }
                 data-testid="download-report-btn"
+                title="Editable Markdown (.md) file"
               >
-                <Download /> Download
+                <Download /> Download (.md)
               </Button>
             </div>
           </div>
