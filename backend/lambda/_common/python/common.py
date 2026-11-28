@@ -220,6 +220,22 @@ PROCESSED_STATUSES = frozenset({'extracted', 'aggregated', 'reported'})
 UNKNOWN_LOCATION = 'Unknown location'
 
 
+MAX_LOCATION_CHARS = 80
+_HEDGE = re.compile(r'\b(?:likely|probably|possibly|presumably|perhaps|maybe)\b(?:\s+in\b)?', re.IGNORECASE)
+_VAGUE = re.compile(r'\b(?:unspecified|undisclosed|unknown|unnamed|not specified|not stated|not mentioned)\b', re.IGNORECASE)
+
+
+def clean_location(raw):
+    """Keep only place names: 'Near Uribia, La Guajira, Colombia'. Drops parenthetical
+    descriptions, hedging words and vague parts ('Unspecified settlement…'); '' if nothing is left."""
+    text = raw if isinstance(raw, str) else ''
+    text = re.sub(r'\([^)]*\)', '', text)
+    text = _HEDGE.sub('', text)
+    parts = [' '.join(p.split()) for p in text.split(',')]
+    parts = [p.strip(' .;:-') for p in parts if p.strip(' .;:-') and not _VAGUE.search(p)]
+    return ', '.join(parts)[:MAX_LOCATION_CHARS].strip(' ,')
+
+
 def recording_location(item: dict) -> str:
     """One location per recording: the batch location typed at upload, else the one
     Claude detected from the interview, else 'Unknown location' once processed."""
@@ -251,7 +267,9 @@ def recording_view(item: dict) -> dict:
         'location': recording_location(item),
         'recordingDate': recording_date(item),
         'uploadDate': upload_date(item),
-        'language': item.get('language', ''),
+        'language': item.get('language') or item.get('detectedLanguage', ''),
+        'transcriptionConfidence': item.get('transcriptionConfidence'),
+        'transcriptionEngine': item.get('transcriptionEngine', ''),
         'uploadedBy': item.get('uploadedBy', ''),
         'uploadedByEmail': item.get('uploadedByEmail', ''),
         'notes': item.get('notes', ''),
@@ -261,7 +279,7 @@ def recording_view(item: dict) -> dict:
         'reportId': item.get('reportId', ''),
         'reportedAt': item.get('reportedAt', ''),
         'failedAt': item.get('failedAt', ''),
-        'failureReason': item.get('failedError', ''),
+        'failureReason': item.get('failureDetail') or item.get('failedError', ''),
         'needCount': item.get('needCount'),
         'maxSeverity': item.get('maxSeverity', ''),
     }

@@ -43,6 +43,9 @@ export interface Recording {
   reportedAt?: string;
   failedAt?: string;
   failureReason?: string;
+  /** How sure speech-to-text was of its words, 0-100 */
+  transcriptionConfidence?: number | null;
+  transcriptionEngine?: string;
   needCount?: number | null;
   maxSeverity?: string;
 }
