@@ -9,6 +9,7 @@ import * as path from 'path';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
+import { WHISPER_ENDPOINT_NAME, WHISPER_PREFIX } from './whisper-stack.js';
 import { PipelineConstruct } from './constructs/pipeline-construct.js';
 import { ApiConstruct } from './constructs/api-construct.js';
 import { amplifyBranchName } from './hosting-stack.js';
@@ -185,11 +186,17 @@ export class AcornApiStack extends Stack {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'transcribe-handler')),
-      timeout: Duration.seconds(30),
+      timeout: Duration.minutes(5), // copies the audio when it goes to Whisper
+      memorySize: 2048,
       architecture: lambdaArch,
       layers: [commonLayer],
-      environment: commonEnv,
+      environment: { ...commonEnv, WHISPER_ENDPOINT: WHISPER_ENDPOINT_NAME, WHISPER_PREFIX },
     });
+    // Second speech-to-text engine (AcornWhisperStack, optional)
+    transcribeHandlerFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['sagemaker:InvokeEndpointAsync'],
+      resources: [`arn:${this.partition}:sagemaker:${this.region}:${this.account}:endpoint/${WHISPER_ENDPOINT_NAME}`],
+    }));
 
     transcribeHandlerFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['transcribe:GetTranscriptionJob'],

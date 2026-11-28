@@ -184,7 +184,7 @@ export class PipelineConstruct extends Construct {
 
     this.stateMachine = new sfn.StateMachine(this, 'AcornPipeline', {
       definitionBody: sfn.DefinitionBody.fromChainable(definition),
-      timeout: Duration.hours(2),
+      timeout: Duration.hours(4),
       tracingEnabled: true,
     });
   }

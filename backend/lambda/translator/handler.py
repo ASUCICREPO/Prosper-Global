@@ -1,4 +1,4 @@
-"""Translator Lambda — AWS Translate, with a Claude fallback for unsupported languages (e.g. Burmese, Kurdish)."""
+"""Translator Lambda — AWS Translate, with Claude for languages it does not support and when it fails."""
 
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +11,7 @@ from common import (
     converse_text,
     log_error,
     log_info,
+    log_warning,
     read_s3_text,
     require_assessment_id,
     set_assessment_status,
@@ -39,6 +40,10 @@ AWS_TRANSLATE_LANGS = {
 
 # Languages AWS Translate can't handle well -> name used in the Claude prompt
 LANGUAGE_NAMES = {
+    'fr-FR': 'French',
+    'es-US': 'Spanish',
+    'sw-KE': 'Swahili',
+    'ar-AE': 'Arabic',
     'my-MM': 'Burmese',
     'ku': 'Kurdish',
 }
@@ -104,7 +109,12 @@ def lambda_handler(event, context):
             translated = text
         elif language in AWS_TRANSLATE_LANGS:
             method = 'aws-translate'
-            translated = _translate_with_aws(text, AWS_TRANSLATE_LANGS[language])
+            try:
+                translated = _translate_with_aws(text, AWS_TRANSLATE_LANGS[language])
+            except Exception as err:
+                log_warning('AWS Translate failed; using Claude', assessmentId=assessment_id, error=str(err))
+                method = 'claude-fallback'
+                translated = _translate_with_claude(text, LANGUAGE_NAMES.get(language, language))
         else:
             method = 'claude'
             translated = _translate_with_claude(text, LANGUAGE_NAMES.get(language, language))

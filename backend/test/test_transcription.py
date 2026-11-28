@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[1]
 # Handlers import `common` from the Lambda layer; make it importable locally.
 sys.path.insert(0, str(ROOT / 'lambda' / '_common' / 'python'))
+sys.path.insert(0, str(ROOT / 'lambda' / 'transcribe-handler'))
 
 
 class ClientError(Exception):
@@ -74,7 +75,7 @@ class TranscriptionTests(unittest.TestCase):
 
     def test_failed_job_never_reads_transcript(self):
         self.handler.transcribe_client.get_transcription_job.return_value = {'TranscriptionJob': {'TranscriptionJobStatus': 'FAILED', 'FailureReason': 'unsupported audio'}}
-        with self.assertRaisesRegex(RuntimeError, 'unsupported audio'):
+        with self.assertRaisesRegex(self.handler.UnreliableTranscriptError, 'unsupported audio'):
             self.handler.lambda_handler({'assessmentId': 'abc', 'transcriptionJobName': 'acorn-abc'}, None)
         self.handler.s3_client.get_object.assert_not_called()
 

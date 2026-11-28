@@ -201,7 +201,7 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
           <AlertTitle>Processing stopped</AlertTitle>
           <AlertDescription>
             {recording.failureReason && <>Reason: {recording.failureReason}. </>}
-            Try uploading the audio again. If it keeps failing, share this recording ID with your administrator:{' '}
+            Check the audio and choose the language when you upload it again. If it keeps failing, share this recording ID with your administrator:{' '}
             <span className="font-mono text-xs">{recording.id}</span>
           </AlertDescription>
           <Button variant="destructive" size="sm" className="mt-2 self-start" asChild>
@@ -240,6 +240,12 @@ export default function RecordingJourney({ recordingId }: { recordingId: string 
               <DetailRow label="Program" value={programName} />
               <DetailRow label="Location" value={recording.location} />
               <DetailRow label="Language" value={recording.language ? `${languageLabel(recording.language)} → English` : 'Auto-detected'} />
+              {recording.transcriptionConfidence != null && (
+                <DetailRow
+                  label="Speech recognition"
+                  value={`${recording.transcriptionConfidence}% sure${recording.transcriptionEngine === 'whisper' ? ' (second engine)' : ''}`}
+                />
+              )}
               <DetailRow label="Interview date" value={recording.interviewDate ? formatDay(recording.interviewDate) : undefined} />
               <DetailRow label="Uploaded by" value={recording.uploadedBy} />
               <DetailRow label="Uploaded" value={formatShortDateTime(recording.createdAt)} />

@@ -6,7 +6,7 @@ from urllib.parse import quote
 import boto3
 from botocore.exceptions import ClientError
 
-from common import log_error, log_info, require_assessment_id, set_assessment_status
+from common import log_error, log_info, log_warning, require_assessment_id, set_assessment_status
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
@@ -21,6 +21,7 @@ LANGUAGE_MAP = {
     'es-US': 'es-US',
     'sw-KE': 'sw-KE',
     'ar-AE': 'ar-AE',
+    'my-MM': 'my-MM',
 }
 
 
@@ -39,8 +40,6 @@ def lambda_handler(event, context):
             raise ValueError('Assessment must reference an uploaded object in its raw prefix')
         # Verify the exact stored key before handing the URI to Transcribe.
         s3_client.head_object(Bucket=BUCKET_NAME, Key=s3_key)
-        if language == 'my-MM':
-            raise ValueError('Burmese transcription is not implemented')
 
         job_name = f'acorn-{assessment_id}'
         job_params = {
@@ -59,8 +58,15 @@ def lambda_handler(event, context):
         try:
             transcribe_client.start_transcription_job(**job_params)
         except ClientError as exc:
+            code = exc.response['Error']['Code']
+            if code == 'BadRequestException':
+                # Transcribe can't take this file or language: the handler tries Whisper
+                log_warning('Transcribe refused the recording', assessmentId=assessment_id, error=str(exc))
+                set_assessment_status(table, assessment_id, 'transcribing')
+                return {'assessmentId': assessment_id, 'transcriptionJobName': '', 'status': 'transcribing',
+                        'transcribeProblem': 'Amazon Transcribe could not read the audio file'}
             # A retry after a lost response must reuse the assessment's existing job.
-            if exc.response['Error']['Code'] != 'ConflictException':
+            if code != 'ConflictException':
                 raise
             existing = transcribe_client.get_transcription_job(TranscriptionJobName=job_name)['TranscriptionJob']
             if existing.get('Media') != job_params['Media']:

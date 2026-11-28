@@ -3,6 +3,7 @@ import * as cdk from 'aws-cdk-lib';
 import { AcornCoreStack } from '../lib/core-stack.js';
 import { AcornHostingStack } from '../lib/hosting-stack.js';
 import { AcornApiStack } from '../lib/api-stack.js';
+import { AcornWhisperStack } from '../lib/whisper-stack.js';
 
 const app = new cdk.App();
 
@@ -40,3 +41,10 @@ const apiStack = new AcornApiStack(app, 'AcornApiStack', {
 // Explicit dependency chain: Core → Hosting → Api
 hostingStack.addStackDependency(coreStack);
 apiStack.addStackDependency(hostingStack);
+
+// Optional second speech-to-text engine (GPU, scales to zero). Not a dependency of the API.
+const whisperStack = new AcornWhisperStack(app, 'AcornWhisperStack', {
+  env,
+  coreStackName: coreStack.stackName,
+});
+whisperStack.addStackDependency(coreStack);
