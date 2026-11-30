@@ -6,7 +6,6 @@ import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Construct } from 'constructs';
 
 export interface PipelineConstructProps {
-  uploadValidatorFn: lambda.IFunction;
   transcribeStarterFn: lambda.IFunction;
   transcribeHandlerFn: lambda.IFunction;
   translatorFn: lambda.IFunction;
@@ -184,7 +183,7 @@ export class PipelineConstruct extends Construct {
 
     this.stateMachine = new sfn.StateMachine(this, 'AcornPipeline', {
       definitionBody: sfn.DefinitionBody.fromChainable(definition),
-      timeout: Duration.hours(2),
+      timeout: Duration.hours(4),
       tracingEnabled: true,
     });
   }

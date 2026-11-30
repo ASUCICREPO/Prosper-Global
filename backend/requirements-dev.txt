@@ -1,0 +1,6 @@
+# Test-only dependencies for the Python Lambda tests (backend/test/test_*.py).
+# Install with:  pip install -r requirements-dev.txt
+# The tests stub AWS clients, so no AWS account or credentials are needed.
+# (The TypeScript CDK tests in test/backend.test.ts run separately with `npx jest`.)
+pytest==8.4.2
+boto3==1.42.71

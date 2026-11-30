@@ -10,6 +10,7 @@ Decision: Claude decides WHAT to redact, code finds WHERE (the Tucson PD approac
   leave the real identifier in place. Claude now returns the exact text and the id of the
   line it is on; code locates those words. Text that can't be located is never guessed at:
   the transcript is flagged for review instead.
+Decision: the interview's location is found here (location.py) | afterwards the place names are gone.
 Decision: tokens always replace whole words and never a speaker label | no half-words.
 Decision: Claude reads the transcript in pieces | one reply for a long recording ran past
   the output limit, which silently dropped the whole Claude check.
@@ -20,9 +21,10 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
-from botocore.config import Config
 
+import location
 from common import (
+    BEDROCK_CONFIG,
     DEFAULT_CLAUDE_MODEL_ID,
     converse_json,
     log_error,
@@ -51,9 +53,7 @@ MAX_ENTITY_WORDS = 12    # an identifier is a short phrase; anything longer is n
 
 s3_client = boto3.client('s3')
 comprehend_client = boto3.client('comprehend')
-# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 dynamodb = boto3.resource('dynamodb')
 
 # Map Comprehend PII entity types to our standard types
@@ -171,8 +171,8 @@ def _detect_regex_pii(text):
     return spans
 
 
-def _detect_comprehend_pii(text):
-    """Detect PII using AWS Comprehend PII detection, chunked to 5000 bytes."""
+def _detect_comprehend_pii(text, failures=None):
+    """Detect PII using AWS Comprehend PII detection, chunked to 5000 bytes. A failed chunk is added to `failures`."""
     spans = []
     chunks = _chunk_text_with_offsets(text, max_bytes=5000)
 
@@ -196,12 +196,14 @@ def _detect_comprehend_pii(text):
                 })
         except Exception as e:
             log_warning('Comprehend PII detection failed for chunk', error=str(e))
+            if failures is not None:
+                failures.append('comprehendPii')
 
     return spans
 
 
-def _detect_comprehend_entities(text):
-    """Detect entities using AWS Comprehend, filtering for PII-relevant types."""
+def _detect_comprehend_entities(text, failures=None):
+    """Detect entities using AWS Comprehend, filtering for PII-relevant types. A failed chunk is added to `failures`."""
     spans = []
     target_types = {'PERSON', 'LOCATION', 'DATE', 'ORGANIZATION'}
     chunks = _chunk_text_with_offsets(text, max_bytes=5000)
@@ -226,6 +228,8 @@ def _detect_comprehend_entities(text):
                     })
         except Exception as e:
             log_warning('Comprehend entity detection failed for chunk', error=str(e))
+            if failures is not None:
+                failures.append('comprehendEntities')
 
     return spans
 
@@ -461,6 +465,15 @@ def _redact_text(text, merged_spans, assessment_id):
     return redacted_text, token_mappings
 
 
+def _original_transcript(assessment_id):
+    """The transcript in the language of the interview, or '' (place names survive better in it)."""
+    try:
+        return read_s3_text(s3_client, BUCKET_NAME, f'work/{assessment_id}/processed-transcript.txt')
+    except Exception as err:
+        log_warning('Original transcript unavailable; using the translation to find the location', error=type(err).__name__)
+        return ''
+
+
 def lambda_handler(event, context):
     """Redact PII from the translated transcript and store the clean text."""
     try:
@@ -470,11 +483,13 @@ def lambda_handler(event, context):
 
         text = read_s3_text(s3_client, BUCKET_NAME, translated_key)
 
+        found_location = location.detect(bedrock_client, CLAUDE_MODEL_ID, _original_transcript(assessment_id) or text)
         claude_spans, claude_needs_review = _detect_claude_pii(text)
+        failures = []  # checks that could not run: the others still do, and a person should look
         detections = {
             'regex': _detect_regex_pii(text),
-            'comprehendPii': _detect_comprehend_pii(text),
-            'comprehendEntities': _detect_comprehend_entities(text),
+            'comprehendPii': _detect_comprehend_pii(text, failures),
+            'comprehendEntities': _detect_comprehend_entities(text, failures),
             'claude': claude_spans,
         }
         log_info('PII detection complete', assessmentId=assessment_id,
@@ -493,7 +508,7 @@ def lambda_handler(event, context):
         redacted_key = f'clean/{assessment_id}/redacted.txt'
         write_s3_text(s3_client, BUCKET_NAME, redacted_key, redacted_text)
 
-        flagged_for_review = claude_needs_review or any(
+        flagged_for_review = claude_needs_review or bool(failures) or any(
             s.get('confidence', 1.0) < REVIEW_CONFIDENCE_THRESHOLD for s in merged_spans)
         if flagged_for_review:
             review_key = f'review-flagged/{assessment_id}/redacted.txt'
@@ -507,6 +522,7 @@ def lambda_handler(event, context):
                 dynamodb.Table(ASSESSMENTS_TABLE), assessment_id, 'redacted',
                 redactionCounts={name: len(spans) for name, spans in detections.items()},
                 piiCount=len(merged_spans),
+                **({'extractedLocation': found_location} if found_location else {}),
             )
 
         log_info('Redaction complete', assessmentId=assessment_id, redactedS3Key=redacted_key,
@@ -516,6 +532,7 @@ def lambda_handler(event, context):
             'redactedS3Key': redacted_key,
             'piiCount': len(merged_spans),
             'flaggedForReview': flagged_for_review,
+            'location': found_location,
         }
     except Exception as e:
         log_error('Redaction failed', error=str(e))

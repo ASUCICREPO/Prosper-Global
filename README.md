@@ -1,10 +1,6 @@
-# [INSERT_PROJECT_NAME]
+# ACoRN
 
-[INSERT_PROJECT_DESCRIPTION - 2-3 sentences describing what the project does, who it's for, and the key problem it solves]
-
----
-
-> **🚀 New to this template?** Start with the [GETTING_STARTED.md](./GETTING_STARTED.md) guide for setup instructions and best practices.
+ACoRN turns field interview recordings into anonymized transcripts and consolidated community consultation reports. Field officers record interviews offline and upload them later through a web app. Each recording is transcribed, translated to English, stripped of personal details, analysed for needs, and added to a program-wide report written with Claude on Amazon Bedrock. It is built for Prosper Global's program staff, who need to read hundreds of interviews in several languages without exposing the people who gave them.
 
 ---
 
@@ -32,25 +28,18 @@ All work produced is open source. More information can be found in the GitHub re
 
 ---
 
-## Visual Demo
-
-![User Interface Demo](./docs/media/user-interface.gif)
-
-> **[PLACEHOLDER]** Please provide a GIF or screenshot of the application interface and save it as `docs/media/user-interface.gif`
-
----
-
 ## Table of Contents
 
 | Index                                               | Description                                              |
 | :-------------------------------------------------- | :------------------------------------------------------- |
-| [**Getting Started Guide**](./GETTING_STARTED.md)  | **Setup instructions and best practices for this template** |
 | [High Level Architecture](#high-level-architecture) | High level overview illustrating component interactions  |
 | [Deployment Guide](#deployment-guide)               | How to deploy the project                                |
 | [User Guide](#user-guide)                           | End-user instructions and walkthrough                    |
 | [API Documentation](#api-documentation)             | Documentation on the APIs the project uses               |
 | [Directories](#directories)                         | General project directory structure                      |
 | [Modification Guide](#modification-guide)           | Guide for developers extending the project               |
+| [Cost Estimate](#cost-estimate)                     | Estimated monthly AWS cost by usage                      |
+| [Future Improvements](#future-improvements)         | Features planned for later                               |
 | [Troubleshooting](#troubleshooting)                 | Common issues and solutions                              |
 | [Removing Commit History](#removing-commit-history) | Steps to clean commit history when using as a template   |
 | [Credits](#credits)                                 | Contributors and acknowledgments                         |
@@ -60,39 +49,11 @@ All work produced is open source. More information can be found in the GitHub re
 
 ## High Level Architecture
 
-[INSERT_ARCHITECTURE_OVERVIEW - Brief paragraph explaining the architecture, how components interact, and the overall system design]
+A Next.js web app (static files on S3 behind CloudFront) signs users in with Amazon Cognito and uploads audio straight to S3 with presigned URLs. Each upload starts one AWS Step Functions run per recording. The run calls a chain of Lambda functions: speech to text (Amazon Transcribe, with a WhisperX backup on a SageMaker GPU endpoint that scales to zero), translation (Amazon Translate, Claude as fallback), anonymization (rules, Amazon Comprehend and Claude), and needs extraction (Claude on Amazon Bedrock). When the last recording of an upload batch finishes, a report Lambda writes a new version of the program-wide report with Claude and stores it as HTML in S3. Data is held in one S3 data bucket (`raw/`, `work/`, `clean/`, `reports/`, `models/`) and three DynamoDB tables.
 
 ![Architecture Diagram](./docs/media/architecture.png)
 
-> **[PLACEHOLDER]** Please create and provide an architecture diagram showing:
-> - All major components/services
-> - Data flow between components
-> - User interaction points
-> - External services/APIs
-> 
-> Save the diagram as `docs/media/architecture.png` (or .jpeg/.jpg)
-
 For a detailed explanation of the architecture and architectural decisions, see the [Architecture Deep Dive](./docs/architectureDeepDive.md).
-
----
-
-## AI-DLC Development Workflow
-
-This project was built using **AI-DLC (AI Development Lifecycle)**, a structured workflow that guides AI through requirements → design → implementation → testing.
-
-**For developers working on this project:**
-- See [AI-DLC Documentation](./ai_dlc_files.md) for complete details on:
-  - How to use AI-DLC for new features
-  - Writing effective prompts
-  - Understanding generated documentation in `aidlc-docs/`
-  - Adding custom development rules
-
-**Quick Start:**
-```
-using AI-DLC: [describe your feature or change]
-```
-
-> **Note**: Remove this section before production deployment.
 
 ---
 
@@ -100,16 +61,18 @@ using AI-DLC: [describe your feature or change]
 
 For complete deployment instructions, see the [Deployment Guide](./docs/deploymentGuide.md).
 
-**Quick Start:**
-1. [INSERT_QUICK_START_STEP_1]
-2. [INSERT_QUICK_START_STEP_2]
-3. [INSERT_QUICK_START_STEP_3]
+**Quick Start** (needs AWS credentials, Node.js 22, and Bedrock access to the Claude model; see the guide for details and the optional Whisper backup):
+1. Install and bootstrap: `cd backend && npm install`, then `cdk bootstrap aws://<your-account-id>/<region>`.
+2. Deploy the stacks: `npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack`.
+3. Build and publish the site, then create your first user in the Cognito console: `bash backend/scripts/deploy-frontend.sh`.
+
+`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild (see the guide).
 
 ---
 
 ## User Guide
 
-For detailed usage instructions with screenshots, see the [User Guide](./docs/userGuide.md).
+For detailed usage instructions, see the [User Guide](./docs/userGuide.md).
 
 ---
 
@@ -125,26 +88,55 @@ For developers looking to extend or modify this project, see the [Modification G
 
 ---
 
+## Cost Estimate
+
+A 30-minute recording costs about **$1.23** to process (about $0.04 per minute of audio), plus about $4 a month in fixed costs. 200 recordings a month come to about **$265**. See the [Cost Estimate](./docs/costEstimate.md) for the breakdown and scaling.
+
+---
+
+## Future Improvements
+
+Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements/README.md).
+
+---
+
 ## Directories
 
 ```
 ├── backend/
 │   ├── bin/
-│   │   └── backend.ts
+│   │   └── backend.ts                 # CDK app: the four stacks
 │   ├── lambda/
-│   │   └── [INSERT_LAMBDA_FUNCTIONS]
+│   │   ├── _common/python/            # shared layer: common.py, figures.py
+│   │   ├── upload-validator/          # POST /upload, POST /pipeline/start, GET /status
+│   │   ├── program-manager/           # programs, transcripts, per-recording analysis
+│   │   ├── transcribe-starter/        # starts Amazon Transcribe
+│   │   ├── transcribe-handler/        # result check, quality gate, Whisper backup
+│   │   ├── translator/                # Amazon Translate / Claude
+│   │   ├── redactor/                  # anonymization, location detection
+│   │   ├── extractor/                 # needs extraction with Claude
+│   │   ├── report-generator/          # versioned program reports
+│   │   ├── notifier/                  # placeholder (no email is sent)
+│   │   └── evaluator/                 # placeholder (WER / PII recall harness)
 │   ├── lib/
-│   │   └── backend-stack.ts
-│   ├── agent/
-│   │   └── [INSERT_AGENT_FILES]
+│   │   ├── core-stack.ts              # storage and auth
+│   │   ├── hosting-stack.ts           # S3 + CloudFront site (optional Amplify app)
+│   │   ├── api-stack.ts               # Lambdas, Step Functions, API Gateway
+│   │   ├── whisper-stack.ts           # optional SageMaker Whisper endpoint
+│   │   └── constructs/                # storage, auth, api, pipeline constructs
+│   ├── scripts/
+│   │   ├── deploy-frontend.sh         # build and publish the static site
+│   │   └── upload-whisper-model.sh    # copy the Whisper model into S3
+│   ├── test/                          # pytest files and CDK tests (backend.test.ts)
 │   ├── cdk.json
 │   ├── package.json
+│   ├── pytest.ini                     # Python test settings
+│   ├── requirements-dev.txt           # Python test dependencies
 │   └── tsconfig.json
 ├── frontend/
-│   ├── app/
-│   │   ├── layout.tsx
-│   │   ├── page.tsx
-│   │   └── globals.css
+│   ├── app/                           # Next.js App Router pages
+│   ├── components/                    # auth, layout, programs, recordings, reports, upload, ui
+│   ├── contexts/ hooks/ lib/ types/   # auth context, data hooks, API client and services
 │   ├── public/
 │   └── package.json
 ├── docs/
@@ -153,110 +145,61 @@ For developers looking to extend or modify this project, see the [Modification G
 │   ├── userGuide.md
 │   ├── APIDoc.md
 │   ├── modificationGuide.md
+│   ├── projectClosure.md
+│   ├── costEstimate.md
+│   ├── future-improvements/           # one doc per planned feature
 │   └── media/
-│       ├── architecture.png
-│       └── user-interface.gif
+│       └── architecture.png
+├── buildspec.yml                      # CodeBuild deployment steps
+├── deploy.sh                          # deploy through CodeBuild
+├── destroy.sh                         # remove the stacks (and optionally all data)
 ├── LICENSE
 └── README.md
 ```
 
 ### Directory Explanations:
 
-1. **backend/** - Contains all backend infrastructure and serverless functions
+1. **backend/** - Infrastructure as code and serverless functions
    - `bin/` - CDK app entry point
-   - `lambda/` - AWS Lambda function handlers
-   - `lib/` - CDK stack definitions
-   - `agent/` - [INSERT_AGENT_DESCRIPTION]
+   - `lambda/` - Python 3.13 Lambda handlers, one folder per function, plus the shared layer
+   - `lib/` - CDK stack and construct definitions
+   - `scripts/` - helper scripts for the site and the Whisper model
+   - `test/` - Python tests for the handlers and Jest tests for the CDK stacks
 
-2. **frontend/** - Next.js frontend application
-   - `app/` - Next.js App Router pages and layouts
-   - `public/` - Static assets
+2. **frontend/** - Next.js 15 static-export web app
+   - `app/` - pages: programs, upload, recordings, reports
+   - `components/`, `hooks/`, `lib/` - UI, data fetching and the API client
 
 3. **docs/** - Project documentation
-   - `media/` - Images, diagrams, and GIFs for documentation
+   - `media/` - Images and diagrams for documentation
 
 ---
 
 ## Troubleshooting
 
-### MCP Servers Not Connecting
-
-**Issue**: MCP servers show "Disconnected" status in Kiro
-
-**Solutions**:
-1. Verify `uv` and `uvx` are installed: `uvx --version`
-2. Check AWS credentials: `aws sts get-caller-identity`
-3. Update AWS profile in `.kiro/settings/mcp.json`
-4. Restart Kiro or reconnect servers from MCP Server view
-
-### Spec Generation Fails
-
-**Issue**: Kiro fails to create specification documents
-
-**Solutions**:
-1. Ensure you're in **Autopilot mode** (required for subagent delegation)
-2. Verify scope documents are readable and well-formatted
-3. Check that `.kiro/agents/cic-project-specs.md` exists
-4. Try with a simpler project description first
-
-### Subagent Not Delegating
-
-**Issue**: Kiro implements code directly instead of delegating to subagents
-
-**Solutions**:
-1. Confirm you're in **Autopilot mode**
-2. Use clear domain keywords (backend, frontend, deploy, security)
-3. Explicitly request: "Use cic-backend agent to implement this"
-4. Check `.kiro/steering/main-agent-orchestration.md` is present
+See the [Deployment Guide](./docs/deploymentGuide.md#troubleshooting) and the [User Guide](./docs/userGuide.md#troubleshooting) for more detail.
 
 ### CDK Deployment Fails
 
-**Issue**: `cdk deploy` fails with errors
+1. Run `npx cdk synth` from `backend/` to check for issues (cdk-nag findings appear here).
+2. Verify AWS credentials: `aws sts get-caller-identity`.
+3. Ensure CDK is bootstrapped: `cdk bootstrap aws://<your-account-id>/<region>`.
+4. Review CloudFormation events in the AWS Console.
 
-**Solutions**:
-1. Run `cdk synth` first to check for issues
-2. Verify AWS credentials: `aws sts get-caller-identity`
-3. Check cdk-nag findings and address or suppress them
-4. Ensure CDK is bootstrapped: `cdk bootstrap`
-5. Review CloudFormation events in AWS Console
+### Pipeline Steps Fail With Access Denied From Bedrock
 
-### Amplify Build Fails
-
-**Issue**: Amplify build fails after deployment
-
-**Solutions**:
-1. Check `AMPLIFY_MONOREPO_APP_ROOT` is set to `frontend`
-2. Verify `buildSpec` in CDK matches your project structure
-3. Check Amplify build logs in AWS Console
-4. Ensure Next.js version is 12-15 (not 16+)
-5. Verify environment variables are set on the branch
+The Claude model must be available to your account in the deployment region. The model ID is set in `backend/lib/api-stack.ts` (`claudeModelId`).
 
 ### Frontend Can't Connect to Backend
 
-**Issue**: Frontend shows CORS errors or can't reach API
+**Issue**: the browser shows CORS errors or cannot reach the API.
 
-**Solutions**:
-1. Verify API URL in frontend environment variables
-2. Check CORS configuration in Lambda Function URL or API Gateway
-3. Ensure Amplify app URL is in backend CORS allowed origins
-4. Test API endpoint directly with curl or Postman
+1. Check the `NEXT_PUBLIC_*` values the site was built with (`deploy-frontend.sh` reads them from the stack outputs).
+2. The site URL must be in the allowed origins. Deploy `AcornCoreStack` and `AcornApiStack` with `-c siteUrl=<your-site-url>`, and pass it on every later deploy of those stacks.
 
-### Security Scan Failures
+### Amplify Build Fails
 
-**Issue**: cdk-nag or security scans report violations
-
-**Solutions**:
-1. Review findings and fix resource configurations
-2. Add suppressions with ADR-format reasons if intentional
-3. Consult `.kiro/steering/security/` files for guidance
-4. Use `cic-security` agent to review and fix issues
-
-### Need More Help?
-
-- **Kiro Documentation**: Check `.kiro/README.md` for MCP and Power setup
-- **Steering Files**: Review `.kiro/steering/` for domain-specific guidance
-- **AWS Documentation**: Use AWS documentation MCP server for latest info
-- **GitHub Issues**: File issues in this repository for template problems
+Amplify Hosting is optional and only created when the `githubRepo` CDK context is set. If its builds fail in your account, use the S3 + CloudFront site (`deploy-frontend.sh`), which serves the same static files.
 
 ---
 
@@ -280,13 +223,19 @@ git push origin main --force
 
 ## Credits
 
-This application was developed by:
+This application was developed by the ASU AI Cloud Innovation Center (CIC) for Prosper Global, powered by AWS.
 
-- <a href="[INSERT_LINKEDIN_URL]" target="_blank">[INSERT_CONTRIBUTOR_NAME_1]</a>
-- <a href="[INSERT_LINKEDIN_URL]" target="_blank">[INSERT_CONTRIBUTOR_NAME_2]</a>
-- <a href="[INSERT_LINKEDIN_URL]" target="_blank">[INSERT_CONTRIBUTOR_NAME_3]</a>
+**AWS Leads**
+- Arun Arunachalam – Sr. Solutions Architect
 
-[INSERT_ADDITIONAL_ACKNOWLEDGMENTS - Teams, supporters, or organizations to acknowledge]
+- Rachel Hayden – Project Manager/Partner Engagements Lead
+
+- Shawna Piper – Innovation Lead
+
+**ASU Team**
+- Ankitha Reddy Mekala – Full Stack Developer
+
+- Jenny Nguyen – UI/UX Designer
 
 ---
 

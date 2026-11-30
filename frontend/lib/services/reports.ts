@@ -68,7 +68,7 @@ export function getReportHtml(programId: string, reportId: string): Promise<stri
 }
 
 /** The same report as editable Markdown. */
-export function getReportMarkdown(programId: string, reportId: string): Promise<string> {
+function getReportMarkdown(programId: string, reportId: string): Promise<string> {
   return apiClient.getText(`/programs/${encodeURIComponent(programId)}/reports/${encodeURIComponent(reportId)}?format=md`);
 }
 
@@ -90,7 +90,7 @@ export function reportLabel(report: Pick<ProgramReport, 'scopeLabel' | 'version'
   return `${report.scopeLabel || 'All locations'} · v${report.version}`;
 }
 
-export function reportFileName(report: Pick<ProgramReport, 'programName' | 'scope' | 'scopeLabel' | 'version'>): string {
+function reportFileName(report: Pick<ProgramReport, 'programName' | 'scope' | 'scopeLabel' | 'version'>): string {
   const slug = (s: string) =>
     s
       .toLowerCase()

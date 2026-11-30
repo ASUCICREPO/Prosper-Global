@@ -9,6 +9,7 @@ import * as path from 'path';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
+import { WHISPER_ENDPOINT_NAME, WHISPER_PREFIX } from './whisper-stack.js';
 import { PipelineConstruct } from './constructs/pipeline-construct.js';
 import { ApiConstruct } from './constructs/api-construct.js';
 import { amplifyBranchName } from './hosting-stack.js';
@@ -60,7 +61,7 @@ export class AcornApiStack extends Stack {
     };
 
     // Decision: Shared common module as a Lambda layer | logging, CORS responses, assessmentId
-    //   parsing, S3/DynamoDB and Bedrock helpers were copy-pasted across all 10 handlers. Plain
+    //   parsing, S3/DynamoDB and Bedrock helpers are shared by every handler. Plain
     //   LayerVersion from our own source (pure Python, no pip/Docker); the asset's `python/`
     //   root makes it importable as `from common import ...`.
     const commonLayer = new lambda.LayerVersion(this, 'CommonLayer', {
@@ -185,11 +186,17 @@ export class AcornApiStack extends Stack {
       runtime: lambda.Runtime.PYTHON_3_13,
       handler: 'handler.lambda_handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'transcribe-handler')),
-      timeout: Duration.seconds(30),
+      timeout: Duration.minutes(5), // copies the audio when it goes to Whisper
+      memorySize: 2048,
       architecture: lambdaArch,
       layers: [commonLayer],
-      environment: commonEnv,
+      environment: { ...commonEnv, WHISPER_ENDPOINT: WHISPER_ENDPOINT_NAME, WHISPER_PREFIX },
     });
+    // Second speech-to-text engine (AcornWhisperStack, optional)
+    transcribeHandlerFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['sagemaker:InvokeEndpointAsync'],
+      resources: [`arn:${this.partition}:sagemaker:${this.region}:${this.account}:endpoint/${WHISPER_ENDPOINT_NAME}`],
+    }));
 
     transcribeHandlerFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['transcribe:GetTranscriptionJob'],
@@ -411,7 +418,6 @@ export class AcornApiStack extends Stack {
     // Step Functions Pipeline
     // =========================================================================
     const pipeline = new PipelineConstruct(this, 'Pipeline', {
-      uploadValidatorFn,
       transcribeStarterFn,
       transcribeHandlerFn,
       translatorFn,
@@ -625,7 +631,7 @@ export class AcornApiStack extends Stack {
       `/${this.stackName}/Pipeline/AcornPipeline/Role/DefaultPolicy/Resource`,
       [{
         id: 'AwsSolutions-IAM5',
-        reason: 'Step Functions default policy grants Lambda invoke on the 9 pipeline functions — CDK-generated, scoped to specific function ARNs',
+        reason: 'Step Functions default policy grants Lambda invoke on the pipeline functions — CDK-generated, scoped to specific function ARNs',
       }],
     );
   }

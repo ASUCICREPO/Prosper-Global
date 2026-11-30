@@ -1,16 +1,17 @@
-"""Translator Lambda — AWS Translate, with a Claude fallback for unsupported languages (e.g. Burmese, Kurdish)."""
+"""Translator Lambda — AWS Translate, with Claude for languages it does not support and when it fails."""
 
 import os
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
-from botocore.config import Config
 
 from common import (
+    BEDROCK_CONFIG,
     DEFAULT_CLAUDE_MODEL_ID,
     converse_text,
     log_error,
     log_info,
+    log_warning,
     read_s3_text,
     require_assessment_id,
     set_assessment_status,
@@ -24,9 +25,7 @@ CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
 translate_client = boto3.client('translate')
-# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 dynamodb = boto3.resource('dynamodb')
 
 # Transcribe language code -> AWS Translate source code
@@ -39,6 +38,10 @@ AWS_TRANSLATE_LANGS = {
 
 # Languages AWS Translate can't handle well -> name used in the Claude prompt
 LANGUAGE_NAMES = {
+    'fr-FR': 'French',
+    'es-US': 'Spanish',
+    'sw-KE': 'Swahili',
+    'ar-AE': 'Arabic',
     'my-MM': 'Burmese',
     'ku': 'Kurdish',
 }
@@ -104,7 +107,12 @@ def lambda_handler(event, context):
             translated = text
         elif language in AWS_TRANSLATE_LANGS:
             method = 'aws-translate'
-            translated = _translate_with_aws(text, AWS_TRANSLATE_LANGS[language])
+            try:
+                translated = _translate_with_aws(text, AWS_TRANSLATE_LANGS[language])
+            except Exception as err:
+                log_warning('AWS Translate failed; using Claude', assessmentId=assessment_id, error=str(err))
+                method = 'claude-fallback'
+                translated = _translate_with_claude(text, LANGUAGE_NAMES.get(language, language))
         else:
             method = 'claude'
             translated = _translate_with_claude(text, LANGUAGE_NAMES.get(language, language))

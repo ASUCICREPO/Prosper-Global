@@ -13,7 +13,7 @@ import { LogoLockup } from '@/components/layout/logo';
 import { useAuth } from '@/contexts/auth-context';
 import { cn } from '@/lib/utils';
 
-export const NAV_ITEMS = [
+const NAV_ITEMS = [
   { name: 'programs', label: 'Programs', href: '/programs', match: ['/programs', '/recordings'] },
   { name: 'upload', label: 'Upload recordings', href: '/upload', match: ['/upload'] },
   { name: 'reports', label: 'Reports', href: '/reports', match: ['/reports'] },

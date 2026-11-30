@@ -21,11 +21,12 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
-from botocore.config import Config
 
 import figures
 from common import (
+    BEDROCK_CONFIG,
     DEFAULT_CLAUDE_MODEL_ID,
+    clean_location,
     converse_json,
     log_error,
     log_info,
@@ -42,9 +43,7 @@ ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
-# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 dynamodb = boto3.resource('dynamodb')
 
 SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
@@ -145,22 +144,6 @@ def _fill(template, **values):
     """Fill {name} placeholders in one pass (JSON braces in the prompts, and any braces in
     the interview text, are left alone)."""
     return re.sub(r'\{(' + '|'.join(values) + r')\}', lambda m: str(values[m.group(1)]), template)
-
-
-MAX_LOCATION_CHARS = 80
-_HEDGE = re.compile(r'\b(?:likely|probably|possibly|presumably|perhaps|maybe)\b(?:\s+in\b)?', re.IGNORECASE)
-_VAGUE = re.compile(r'\b(?:unspecified|undisclosed|unknown|unnamed|not specified|not stated|not mentioned)\b', re.IGNORECASE)
-
-
-def clean_location(raw):
-    """Keep only place names: 'Near Uribia, La Guajira, Colombia'. Drops parenthetical
-    descriptions, hedging words and vague parts ('Unspecified settlement…'); '' if nothing is left."""
-    text = raw if isinstance(raw, str) else ''
-    text = re.sub(r'\([^)]*\)', '', text)
-    text = _HEDGE.sub('', text)
-    parts = [' '.join(p.split()) for p in text.split(',')]
-    parts = [p.strip(' .;:-') for p in parts if p.strip(' .;:-') and not _VAGUE.search(p)]
-    return ', '.join(parts)[:MAX_LOCATION_CHARS].strip(' ,')
 
 
 def _ask(prompt, max_tokens):
@@ -293,7 +276,8 @@ def lambda_handler(event, context):
         extracted = extract(read_s3_text(s3_client, BUCKET_NAME, redacted_key))
 
         needs = extracted['needs']
-        location = clean_location(extracted.get('location'))
+        # The redactor finds the location, before place names are removed; this is what is left in the redacted text
+        location = clean_location(event.get('location')) or clean_location(extracted.get('location'))
         extracted['location'] = location
         max_severity = _max_severity(needs)
 
@@ -305,7 +289,7 @@ def lambda_handler(event, context):
                 dynamodb.Table(ASSESSMENTS_TABLE),
                 assessment_id,
                 'extracted',
-                extractedLocation=location,
+                **({'extractedLocation': location} if location else {}),  # keep the redactor's on a re-run
                 needCategories=sorted({n.get('category', '') for n in needs}),
                 maxSeverity=max_severity,
                 needCount=len(needs),

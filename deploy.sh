@@ -228,25 +228,10 @@ else
     fi
   fi
 
-  # ─── Step 2: Collect admin email (optional) ────────────────────────────────
-  echo ""
-  echo "The admin email is used for SES notification delivery. It will receive"
-  echo "pipeline completion reports and alerts. Leave blank to skip — notifications"
-  echo "can be configured later."
-  echo ""
-  read -p "Admin email address (for pipeline notifications): " ADMIN_EMAIL
-  ADMIN_EMAIL=${ADMIN_EMAIL:-}
-  if [ -n "$ADMIN_EMAIL" ]; then
-    echo "  ✓ Notifications will be sent to: $ADMIN_EMAIL"
-  else
-    print_status "No admin email provided — skipping notification setup."
-  fi
-
   # ─── Confirm and proceed ────────────────────────────────────────────────────
   echo ""
   echo "─────────────────────────────────────────"
   echo "  Repository:  $GITHUB_REPO"
-  echo "  Admin email: ${ADMIN_EMAIL:-<none>}"
   echo "  Account:     $AWS_ACCOUNT_ID"
   echo "  Region:      $AWS_REGION"
   echo "─────────────────────────────────────────"
@@ -324,7 +309,6 @@ ENVIRONMENT=$(cat <<EOF
   "privilegedMode": true,
   "environmentVariables": [
     {"name": "GITHUB_REPO", "value": "$GITHUB_REPO", "type": "PLAINTEXT"},
-    {"name": "ADMIN_EMAIL", "value": "${ADMIN_EMAIL:-}", "type": "PLAINTEXT"},
     {"name": "CDK_DEFAULT_REGION", "value": "$AWS_REGION", "type": "PLAINTEXT"},
     {"name": "CDK_DEFAULT_ACCOUNT", "value": "$AWS_ACCOUNT_ID", "type": "PLAINTEXT"},
     {"name": "AWS_DEFAULT_REGION", "value": "$AWS_REGION", "type": "PLAINTEXT"}
