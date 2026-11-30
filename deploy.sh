@@ -145,7 +145,8 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
     print_warning "Uncommitted changes are not deployed: the package is the last commit ($(git -C "$ROOT" rev-parse --short HEAD))."
   fi
-  git -C "$ROOT" archive --format=zip -o "$PACKAGE" HEAD
+  # No line-ending conversion: the scripts run on Linux in CodeBuild
+  git -C "$ROOT" -c core.autocrlf=false -c core.eol=lf archive --format=zip -o "$PACKAGE" HEAD
 else
   PY=$(command -v python3 || command -v python || true)
   [ -n "$PY" ] || print_error "Packaging needs git or Python."
