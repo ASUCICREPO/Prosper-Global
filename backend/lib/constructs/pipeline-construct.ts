@@ -6,7 +6,6 @@ import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Construct } from 'constructs';
 
 export interface PipelineConstructProps {
-  uploadValidatorFn: lambda.IFunction;
   transcribeStarterFn: lambda.IFunction;
   transcribeHandlerFn: lambda.IFunction;
   translatorFn: lambda.IFunction;

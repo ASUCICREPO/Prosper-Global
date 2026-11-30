@@ -73,9 +73,6 @@ phases:
         if [ -n "${GITHUB_REPO:-}" ]; then
           CONTEXT_ARGS="$CONTEXT_ARGS -c githubRepo=$GITHUB_REPO"
         fi
-        if [ -n "${ADMIN_EMAIL:-}" ]; then
-          CONTEXT_ARGS="$CONTEXT_ARGS -c adminEmail=$ADMIN_EMAIL"
-        fi
 
         # Pass Amplify URL as context if HostingStack already exists (redeploy scenario).
         # On first deploy this will be empty â€” HostingStack creates the app, then ApiStack
@@ -122,6 +119,23 @@ phases:
 
         echo "CDK context: githubRepo=${GITHUB_REPO:-<not set>}, githubToken=${GITHUB_TOKEN:+set}"
         echo ""
+
+        # The CloudFront site URL must be in the CORS allow-list on every deploy, or the site
+        # loses access to the API. It is an output of HostingStack, so on a first deploy create
+        # Core and Hosting first, then read it.
+        site_url() {
+          aws cloudformation describe-stacks --stack-name AcornHostingStack --region "$REGION" \n            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text 2>/dev/null || echo ""
+        }
+        SITE_URL=$(site_url)
+        if [ -z "$SITE_URL" ] || [ "$SITE_URL" = "None" ]; then
+          echo "First deploy: creating Core and Hosting stacks to get the site URL..."
+          cdk deploy AcornCoreStack AcornHostingStack --require-approval never $CONTEXT_ARGS
+          SITE_URL=$(site_url)
+        fi
+        if [ -n "$SITE_URL" ] && [ "$SITE_URL" != "None" ]; then
+          CONTEXT_ARGS="$CONTEXT_ARGS -c siteUrl=$SITE_URL"
+          echo "Site URL for CORS: $SITE_URL"
+        fi
 
         # Deploy all stacks
         echo "Deploying all stacks..."

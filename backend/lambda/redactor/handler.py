@@ -21,10 +21,10 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
-from botocore.config import Config
 
 import location
 from common import (
+    BEDROCK_CONFIG,
     DEFAULT_CLAUDE_MODEL_ID,
     converse_json,
     log_error,
@@ -53,9 +53,7 @@ MAX_ENTITY_WORDS = 12    # an identifier is a short phrase; anything longer is n
 
 s3_client = boto3.client('s3')
 comprehend_client = boto3.client('comprehend')
-# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 dynamodb = boto3.resource('dynamodb')
 
 # Map Comprehend PII entity types to our standard types

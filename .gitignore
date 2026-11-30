@@ -74,3 +74,10 @@ update-aidlc.sh
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# AI-tool and template files (kept locally, not part of the public repo)
+.claude/
+.kiro/
+.mcp.json
+GETTING_STARTED.md
+aidlc-docs/

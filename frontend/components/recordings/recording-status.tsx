@@ -6,16 +6,9 @@
  */
 
 import { Badge } from '@/components/ui/badge';
-import { Progress } from '@/components/ui/progress';
-import { FILE_STEPS, isDone, isProcessed, stageCopy } from '@/lib/constants/pipeline';
+import { FILE_STEPS, isProcessed, stageCopy } from '@/lib/constants/pipeline';
 import { cn } from '@/lib/utils';
 import type { PipelineStage, Recording } from '@/types';
-
-export function recordingProgress(recording: Recording): number {
-  if (isDone(recording.status)) return 100;
-  const stages = recording.stages ?? [];
-  return stages.length ? (stages.filter((s) => s.status === 'complete').length / stages.length) * 100 : 0;
-}
 
 /** A recording whose pipeline normally starts within seconds of upload. */
 const START_GRACE_MS = 3 * 60_000;
@@ -26,11 +19,11 @@ export function isNotStarted(recording: Recording): boolean {
 }
 
 /** Processed but no needs found — Figma "Little detail". */
-export function hasLittleDetail(recording: Recording): boolean {
+function hasLittleDetail(recording: Recording): boolean {
   return isProcessed(recording.status) && recording.needCount === 0;
 }
 
-export function recordingStatusText(recording: Recording): string {
+function recordingStatusText(recording: Recording): string {
   if (recording.status === 'failed') {
     const failed = stageCopy(recording.stages.find((s) => s.status === 'failed')?.name);
     return `Failed at ${failed?.title.toLowerCase() ?? 'a step'}`;
@@ -78,6 +71,3 @@ export function PipelineDots({ recording, className }: { recording: Recording; c
   );
 }
 
-export function RecordingProgressBar({ recording, className }: { recording: Recording; className?: string }) {
-  return <Progress value={recordingProgress(recording)} tone={recording.status === 'failed' ? 'destructive' : 'default'} className={className} label={`${recording.fileName} progress`} />;
-}

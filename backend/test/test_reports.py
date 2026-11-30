@@ -108,7 +108,7 @@ class BatchTests(unittest.TestCase):
         generate.assert_not_called()
 
     def test_last_recording_generates_one_report_with_failed_files(self):
-        claimed = {'Attributes': {'expected': 3, 'finished': 3, 'failedFiles': {'bad.mp3'}, 'uploadedBy': 'Ankitha M'}}
+        claimed = {'Attributes': {'expected': 3, 'finished': 3, 'failedFiles': {'bad.mp3'}, 'uploadedBy': 'Test User'}}
         self.tables['programs'].update_item.side_effect = [None, claimed, None]
         with patch.object(self.rg, 'generate_report', return_value={'id': 'r1', 'version': 4}) as generate:
             result = self.rg.record_batch_finish({'assessmentId': 'a3', 'programId': 'p', 'batchId': 'b1', 'fileName': 'bad.mp3'}, 'failed')

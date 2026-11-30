@@ -40,10 +40,9 @@ import json
 import os
 import uuid
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
 import html_to_md
@@ -51,6 +50,7 @@ import render
 import writer
 
 from common import (
+    BEDROCK_CONFIG,
     BATCH_SK_PREFIX,
     DEFAULT_CLAUDE_MODEL_ID,
     PROCESSED_STATUSES,
@@ -86,9 +86,7 @@ CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
 lambda_client = boto3.client('lambda')
-# Adaptive retries absorb Bedrock throttling when location groups run in parallel
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 
 STATUS_GENERATING, STATUS_READY, STATUS_FAILED = 'generating', 'ready', 'failed'
 
@@ -98,6 +96,7 @@ DEMOGRAPHIC_KEYS = (
     ('elderly', 'Elderly'), ('disabled', 'People with disabilities'),
 )
 MAX_QUOTES_PER_LOCATION = 6
+BUILD_STALE_AFTER_S = 20 * 60  # longer than the 15-minute Lambda limit
 
 
 # ─── Aggregation ────────────────────────────────────────────────────────────
@@ -106,7 +105,6 @@ class NoRecordingsError(Exception):
     """No processed recordings match the requested scope."""
 
 
-_recording_location = recording_location
 
 
 def _load_extracted(recordings):
@@ -161,10 +159,10 @@ def _aggregate(recordings):
     if not entries:
         raise NoRecordingsError('No processed recordings to report on yet')
     # Stable order (location, date, file) — it numbers the recordings R1, R2… in the report
-    entries.sort(key=lambda e: (_recording_location(e[0]).lower(), recording_date(e[0]), e[0].get('fileName', '')))
+    entries.sort(key=lambda e: (recording_location(e[0]).lower(), recording_date(e[0]), e[0].get('fileName', '')))
     by_location = defaultdict(list)
     for rec, data in entries:
-        by_location[_recording_location(rec)].append((rec, data))
+        by_location[recording_location(rec)].append((rec, data))
     return {
         'overall': _summarise(entries),
         'locations': {loc: _summarise(items) for loc, items in sorted(by_location.items(), key=lambda kv: kv[0].lower())},
@@ -381,8 +379,7 @@ def retry_report(program_id, report_id, retried_by=''):
     """
     programs_table = dynamodb.Table(PROGRAMS_TABLE)
     key = {'programId': program_id, 'sk': f'{REPORT_SK_PREFIX}{report_id}'}
-    stale_before = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - BUILD_STALE_AFTER_S,
-                                          timezone.utc).isoformat()
+    stale_before = (datetime.now(timezone.utc) - timedelta(seconds=BUILD_STALE_AFTER_S)).isoformat()
     try:
         item = programs_table.update_item(
             Key=key,
@@ -474,9 +471,6 @@ def build_report(program_id, report_id):
                 **{f'figures{k.title()}': v if isinstance(v, int) else len(v)
                    for k, v in (written.get('figures') or {}).items()}} if written else {}))
     return {'reportId': report_id, 'status': STATUS_READY}
-
-
-BUILD_STALE_AFTER_S = 20 * 60  # longer than the 15-minute Lambda limit
 
 
 def _effective_status(item):

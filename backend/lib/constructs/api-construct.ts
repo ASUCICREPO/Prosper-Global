@@ -24,6 +24,7 @@ export interface ApiConstructProps {
  *   GET|POST /programs/{programId}/reports         list / generate report versions
  *   GET  /programs/{programId}/reports/{reportId}  report HTML
  *   POST /programs/{programId}/reports/{reportId}/retry  rebuild a failed version
+ *   POST /programs/{programId}/batches/{batchId}/complete  fix how many recordings an upload batch has
  *   GET  /reports                                  all program reports (filters via query)
  *   GET  /recordings/{recordingId}/transcript      redacted transcript
  *   GET  /recordings/{recordingId}/analysis        per-recording analysis (read-only)
@@ -118,7 +119,7 @@ export class ApiConstruct extends Construct {
     const assessmentIdResource = statusResource.addResource('{assessmentId}');
     assessmentIdResource.addMethod('GET', uploadIntegration, cognitoAuth);
 
-    // GET /reports — every program report (filter with ?programId=&location=)
+    // GET /reports — every program report (filter with ?programId=)
     const reportsResource = this.api.root.addResource('reports');
     reportsResource.addMethod('GET', reportIntegration, cognitoAuth);
 

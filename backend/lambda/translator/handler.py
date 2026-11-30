@@ -4,9 +4,9 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
-from botocore.config import Config
 
 from common import (
+    BEDROCK_CONFIG,
     DEFAULT_CLAUDE_MODEL_ID,
     converse_text,
     log_error,
@@ -25,9 +25,7 @@ CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
 
 s3_client = boto3.client('s3')
 translate_client = boto3.client('translate')
-# Long replies need more than the default 60s read timeout; adaptive retries absorb throttling
-bedrock_client = boto3.client('bedrock-runtime', config=Config(
-    retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10))
+bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)
 dynamodb = boto3.resource('dynamodb')
 
 # Transcribe language code -> AWS Translate source code

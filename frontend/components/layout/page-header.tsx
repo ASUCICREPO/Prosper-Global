@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export interface Crumb {
+interface Crumb {
   label: string;
   href?: string;
 }

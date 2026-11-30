@@ -4,11 +4,7 @@ TODO: send an SES summary email to configured recipients once SES_FROM_EMAIL
 is set and the sender identity is verified.
 """
 
-import os
-
 from common import log_info
-
-SES_FROM_EMAIL = os.environ.get('SES_FROM_EMAIL', '')
 
 
 def lambda_handler(event, context):

@@ -75,8 +75,8 @@ fi
 echo ""
 print_status "Destroying CloudFormation stacks..."
 
-# Destroy in reverse dependency order: Api → Hosting → Core
-for CURRENT_STACK in "${STACK_PREFIX}ApiStack" "${STACK_PREFIX}HostingStack" "${STACK_PREFIX}CoreStack"; do
+# Destroy in reverse dependency order: Whisper and Api → Hosting → Core
+for CURRENT_STACK in "${STACK_PREFIX}WhisperStack" "${STACK_PREFIX}ApiStack" "${STACK_PREFIX}HostingStack" "${STACK_PREFIX}CoreStack"; do
   STACK_STATUS=$(aws cloudformation describe-stacks --stack-name "$CURRENT_STACK" --region "$AWS_REGION" \
     --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "DOES_NOT_EXIST")
 

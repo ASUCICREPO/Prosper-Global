@@ -15,6 +15,7 @@ import os
 import boto3
 
 from common import (
+    PROCESSED_STATUSES,
     PROGRAM_SK,
     create_response,
     error_response,
@@ -51,7 +52,7 @@ def program_view(item: dict, recordings: list[dict] | None = None) -> dict:
         locations |= {r['location'] for r in recordings if r.get('location')}
         statuses = [r['status'] for r in recordings]
         view['recordingCount'] = len(recordings)
-        view['processedCount'] = sum(s in ('extracted', 'aggregated', 'reported') for s in statuses)
+        view['processedCount'] = sum(s in PROCESSED_STATUSES for s in statuses)
         view['failedCount'] = statuses.count('failed')
         view['processingCount'] = view['recordingCount'] - view['processedCount'] - view['failedCount']
         view['reportedCount'] = statuses.count('reported')  # included in an All report
