@@ -34,7 +34,7 @@ The Step Functions state machine (4-hour limit) runs these steps for each record
 ### 4. Translation, Anonymization and Needs Extraction
 1. `translator` converts the transcript to English with Amazon Translate (French, Spanish, Swahili, Arabic). Languages Translate is not used for (for example Burmese) go to Claude, and Claude is also the fallback if Translate fails. English transcripts are copied unchanged.
 2. `redactor` first reads the **original-language** transcript to detect where the interview took place (`location.py`). A location is kept only if Claude quotes words from the transcript that contain the place name; it is saved as "Town, Region, Country". The redactor then removes personal details with four methods whose results are merged: regular expressions, Comprehend PII detection, Comprehend entity detection, and Claude (indirect identifiers such as a job title that singles out one person). Claude says *what* to redact and quotes the text with its line; code finds *where*, so tokens never replace the wrong words. If the words are not on that line, code searches the rest of that part of the transcript (the approach used in the Tucson PD project). Each removed span becomes a token such as `[PII-PERSON-3]`. The original text of every token is stored in the PII token-map table (KMS encrypted). The redacted English text is written to `clean/<id>/redacted.txt`. If a check could not run (for example Comprehend failed), the other checks still run and the recording continues; the check's name is saved on the recording (`redactionChecksFailed`). Anything Claude named that cannot be found in the text is skipped, not guessed at, and counted (`redactionSkipped`).
-3. `extractor` reads only the redacted text. Claude lists the needs of each ~10-minute segment (up to four requests in parallel), then merges duplicates, and one request over the whole transcript produces the summary, demographics, urgent issues, recommendations and key quotes. Quotes that are not word for word in the transcript are blanked. `figures.py` then checks every sentence containing a number against the passages where that number is spoken and corrects misread units. The result is saved as `work/<id>/extracted.json` and the recording status becomes `extracted`.
+3. `extractor` reads only the redacted text. Claude lists the needs of each ~10-minute segment (up to four requests in parallel), then merges duplicates, and one request over the whole transcript produces the summary, demographics, urgent issues, recommendations and key quotes. Quotes that are not word for word in the transcript are blanked. `figures.py` then checks every sentence containing a number against the passages where that number is spoken and corrects misread units. The result is saved as `clean/<id>/extracted.json` and the recording status becomes `extracted`.
 
 ### 5. Response Generation
 The `report-generator` Lambda is called at the end of each run. It counts the recording as finished in its batch (in DynamoDB, so it works with the browser closed). The last recording of a batch (processed or failed) claims the batch and creates one new All-scope report version. Reports can also be generated from the site, filtered by location and upload date and with an optional "Focus on..." request. Generation is asynchronous:
@@ -57,8 +57,8 @@ The last pipeline step, `notifier`, is a placeholder: no email is sent.
 | `transcribe-handler` | `work/<id>/transcript.json`, Whisper output | `work/<id>/processed-transcript.txt`, `work/whisper/input/`, engine and confidence | `transcribed` |
 | `translator` | `work/<id>/processed-transcript.txt` | `work/<id>/translated.txt` | `translated` |
 | `redactor` | `work/<id>/translated.txt`, `work/<id>/processed-transcript.txt` | `clean/<id>/redacted.txt`, token map, detected location, redaction counts | `redacted` |
-| `extractor` | `clean/<id>/redacted.txt` | `work/<id>/extracted.json` | `extracted` |
-| `report-generator` | `clean/<id>/redacted.txt`, `work/<id>/extracted.json` | `reports/<programId>/<reportId>.html`, report and batch items | `reported` |
+| `extractor` | `clean/<id>/redacted.txt` | `clean/<id>/extracted.json` | `extracted` |
+| `report-generator` | `clean/<id>/redacted.txt`, `clean/<id>/extracted.json` | `reports/<programId>/<reportId>.html`, report and batch items | `reported` |
 | `notifier` | pipeline output | nothing (placeholder) | unchanged |
 
 A failure in any step (after three retries with backoff) marks the recording `failed`, records where it stopped, counts it as finished in its batch so the batch report is not left waiting, and ends the run.
@@ -82,7 +82,7 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 
 - **Amazon API Gateway**: a REST API (stage `prod`) that is the single entry point for the web app.
   - A Cognito user pool authorizer is on every route; only CORS preflight (`OPTIONS`) is open.
-  - Throttling of 50 requests per second with a burst of 100, access logs (kept one month) and X-Ray tracing.
+  - Throttling of 50 requests per second with a burst of 100, access logs (kept 90 days) and X-Ray tracing.
   - CORS allows only the configured site origins and `http://localhost:3000`. Gateway 4xx and 5xx errors also carry CORS headers so the browser shows the real status.
 
 - **AWS Lambda** (Python 3.13, one shared layer `_common` with logging, CORS, S3/DynamoDB and Bedrock helpers):
@@ -123,8 +123,8 @@ A failure in any step (after three retries with backoff) marks the recording `fa
     | Prefix | Contents | Expires |
     | --- | --- | --- |
     | `raw/` | Original audio | 90 days |
-    | `work/` | Transcribe output, processed transcript, translation, `extracted.json`, Whisper input and output | 90 days |
-    | `clean/` | Redacted English transcripts | kept |
+    | `work/` | Transcribe output, processed transcript, translation, Whisper input and output | 90 days |
+    | `clean/` | Redacted English transcripts and analysis notes (`extracted.json`) | kept |
     | `reports/` | Report HTML, one object per version | kept |
     | `models/` | Whisper model files (uploaded once by script) | kept |
 
@@ -134,7 +134,7 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 - **Amazon DynamoDB** (on-demand billing, point-in-time recovery on, all tables retained):
   - **Assessments table** (`assessmentId`): one item per recording (name kept from an earlier version of the product; the UI says "recording"). Index `byProgram` (`programId`, `createdAt`) lists a program's recordings.
   - **Programs table** (`programId`, `sk`): one table holds a program (`sk = PROGRAM`, including the version counters per report scope and the known locations), its report versions (`sk = REPORT#<reportId>`), and upload batch counters (`sk = BATCH#<batchId>`).
-  - **Token-map table** (`tokenId` = `<recordingId>-<n>`): the original text behind each redaction token, encrypted with a customer-managed KMS key with rotation on. Nothing in the current code reads it back, and it has no expiry.
+  - **Token-map table** (`tokenId` = `<recordingId>-<n>`): the original text behind each redaction token, encrypted with a customer-managed KMS key with rotation on. Nothing in the current code reads it back. Each item expires 90 days after redaction (DynamoDB TTL on `expiresAt`).
 
 ### Additional Services
 - **Amazon Cognito**: a user pool with admin-created accounts only (email sign-in, strong password policy, temporary passwords valid 7 days) and an identity pool.
@@ -196,15 +196,15 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
   | `transcribe-handler` | read and write `raw/*`, `work/*` |
   | `translator` | read and write `work/*` |
   | `redactor` | read and write `work/*`, `clean/*`; token-map table and KMS key |
-  | `extractor` | read `clean/*`, write `work/*` |
-  | `report-generator` | read `clean/*/redacted.txt` and `work/*`, read and write `reports/*` |
-  | `program-manager` | read `clean/*` and `work/*/extracted.json` only |
+  | `extractor` | read `clean/*`, write `clean/*/extracted.json` |
+  | `report-generator` | read `clean/*/redacted.txt` and `clean/*/extracted.json`, read and write `reports/*` |
+  | `program-manager` | read `clean/*` only |
   | `notifier`, `evaluator` | none |
 
-  Only the redactor can reach the original text of the PII token map, and no function reads it back today. The extractor, report generator and program manager read the anonymized text; the report generator and program manager also read `work/*/extracted.json`, which is derived from redacted text.
+  Only the redactor can reach the original text of the PII token map, and no function reads it back today. The extractor, report generator and program manager read only anonymized files in `clean/`.
 - **Data Encryption**: all traffic uses TLS (the data bucket enforces SSL). The data bucket uses S3-managed encryption (SSE-S3); the PII token-map table uses a customer-managed KMS key with rotation; other tables use the default DynamoDB encryption. Report HTML escapes every piece of model output, and the web app shows reports in a sandboxed iframe (`sandbox="allow-same-origin"`, scripts disabled).
 - **Network Security**: Lambda, API Gateway and S3 are AWS-managed endpoints, with no VPC. Public access to every bucket is blocked; the site bucket is reachable only through CloudFront. The Whisper container runs with network isolation, so interview audio cannot leave it, and loads its model from our own bucket. A WAF is not attached (suppressed in cdk-nag with a reason). CloudTrail is not configured by the CDK.
-- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts and reports are kept until deleted. The token map has no expiry.
+- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts, analysis notes and reports are kept until deleted. Token-map items and CloudWatch logs are kept for 90 days. See [Data Retention](../README.md#data-retention).
 - **Prompt injection**: interview text and the focus request are passed as tagged data. The focus request is first reduced to a classification and short topic names by code, quotes and citations are verified by code, and recording IDs are stripped from printed text.
 - **Known gaps**: MFA is not enabled (accepted for the MVP, noted in code). The report page loads fonts from Google Fonts when opened. The identity-pool role still allows `s3:PutObject` to `raw/*`, although the web app uploads with presigned URLs.
 
@@ -283,7 +283,7 @@ Prefix-scoped IAM gives the same least-privilege effect with fewer resources, an
 
 **Consequences**:
 - **Positive**: simple operations; retention is automatic.
-- **Negative**: separation depends on IAM policies rather than bucket boundaries. The report generator and program manager read `work/*/extracted.json`, which lives in a sensitive prefix, so those grants need care when changed. Per-recording analysis disappears after 90 days.
+- **Negative**: separation depends on IAM policies rather than bucket boundaries, so the prefix grants need care when changed.
 
 ---
 

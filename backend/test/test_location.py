@@ -121,5 +121,13 @@ class HandlerTests(unittest.TestCase):
             self.assertEqual(status.call_args.kwargs.get('extractedLocation'), expected, event)
 
 
+    def test_extractor_keeps_its_notes_in_clean_so_they_outlive_work(self):
+        ex = self.load('extractor')
+        with patch.object(ex, 'read_s3_text', return_value='t'), patch.object(ex, 'write_s3_json') as write,              patch.object(ex, 'extract', return_value={'needs': [], 'location': ''}), patch.object(ex, 'set_assessment_status'):
+            result = ex.lambda_handler({'assessmentId': 'id', 'redactedS3Key': 'k'}, None)
+        self.assertEqual(write.call_args.args[2], 'clean/id/extracted.json')
+        self.assertEqual(result['extractedS3Key'], 'clean/id/extracted.json')
+
+
 if __name__ == '__main__':
     unittest.main()

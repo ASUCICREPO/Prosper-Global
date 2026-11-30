@@ -46,7 +46,7 @@ Before you deploy, you must have the following:
   - CloudFront
   - SageMaker and Application Auto Scaling (Whisper stack)
   - CodeBuild and CodeConnections (only for `deploy.sh`)
-- [ ] `deploy.sh` gives its CodeBuild role `AdministratorAccess` and labels it "sandbox only". Replace it with a narrower role before using the script in production.
+- [ ] For `deploy.sh`: CDK bootstrapped once in the account and region by an administrator (`npx aws-cdk@2.1147.0 bootstrap aws://<account-id>/<region>`, for example in AWS CloudShell). The CodeBuild role is deliberately narrow and cannot bootstrap.
 
 ### Software Dependencies
 - [ ] Git - [Install Git](https://git-scm.com/downloads)
@@ -193,14 +193,15 @@ There are two ways to deploy. Both end with the same stacks.
 `./deploy.sh` needs only the AWS CLI locally. It:
 
 1. Creates an AWS CodeConnections connection named `acorn-github`. The first run stops and asks you to authorize the connection once in the AWS console, then you run it again.
-2. Creates the `acorn-codebuild-role` IAM role (`AdministratorAccess`) and the `acorn-deployment` CodeBuild project, using the repository's `origin` remote and your current branch (override with `--branch=<name>`).
-3. Starts a build that follows `buildspec.yml` and streams the log: build and test the backend, bootstrap CDK if needed, `cdk deploy --all` with the CloudFront `siteUrl`, then build the website and publish it to S3 + CloudFront (`deploy-frontend.sh`).
+2. Checks that CDK is bootstrapped (and prints the command if not), then creates the `acorn-codebuild-role` IAM role with a least-privilege policy and the `acorn-deployment` CodeBuild project, using the repository's `origin` remote and your current branch (override with `--branch=<name>`).
+3. Starts a build that follows `buildspec.yml` and streams the log: build and test the backend, deploy `AcornCoreStack`, `AcornHostingStack` and `AcornApiStack` with the CloudFront `siteUrl`, deploy `AcornWhisperStack` only if its model is already in the data bucket, then build the website and publish it to S3 + CloudFront (`deploy-frontend.sh`).
 
-Later runs of `./deploy.sh` redeploy; use `./deploy.sh --reconfigure` to update the CodeBuild project settings.
+Later runs of `./deploy.sh` redeploy; use `./deploy.sh --reconfigure` to update the CodeBuild project and its role (this also replaces `AdministratorAccess` on a role created by an older version of the script).
 
 Things to know about this option:
 - It prints the website address (the CloudFront `SiteUrl`) at the end. You still create the first user yourself (see [Frontend Deployment](#frontend-deployment), step 3).
-- `cdk deploy --all` includes `AcornWhisperStack`. Either set up the Whisper backup first (next section) or deploy the three main stacks with Option A.
+- The CodeBuild role can only assume the CDK bootstrap roles (`cdk-*`), read the stack outputs, publish the website, check for the Whisper model, use the GitHub connection and write its own logs. CloudFormation does the deployment through the bootstrap roles.
+- Without the Whisper model the build skips `AcornWhisperStack` and says so. The app still works: a recording Amazon Transcribe can't read reliably stops with a reason. To add the backup later, upload the model (next section) and run `./deploy.sh` again.
 - The build reads the CloudFront site URL from `AcornHostingStack` and passes it as `siteUrl`, so the website keeps access to the API after every redeploy.
 
 #### Optional: the Whisper backup engine

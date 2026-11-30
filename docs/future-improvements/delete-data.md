@@ -11,9 +11,9 @@ file or wrong program) should be easy to remove.
 
 ## Today
 
-There is no delete option in the app. Original audio and working files are removed
-automatically after 90 days; anonymized transcripts, reports and the record of personal details
-removed during anonymization are kept until someone deletes them in the AWS console.
+There is no delete option in the app. Original audio, working files and the record of personal details
+removed during anonymization are removed automatically after 90 days; anonymized transcripts,
+analysis notes and reports are kept until someone deletes them in the AWS console.
 
 ## What it would take
 

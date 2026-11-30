@@ -281,7 +281,9 @@ def lambda_handler(event, context):
         extracted['location'] = location
         max_severity = _max_severity(needs)
 
-        extracted_key = f'work/{assessment_id}/extracted.json'
+        # clean/, not work/: the notes come from the anonymized text and must outlive the 90-day
+        # expiry of work/, or later report versions would silently drop this recording
+        extracted_key = f'clean/{assessment_id}/extracted.json'
         write_s3_json(s3_client, BUCKET_NAME, extracted_key, extracted)
 
         if ASSESSMENTS_TABLE:

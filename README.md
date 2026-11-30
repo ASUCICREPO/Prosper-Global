@@ -40,6 +40,7 @@ All work produced is open source. More information can be found in the GitHub re
 | [Modification Guide](#modification-guide)           | Guide for developers extending the project               |
 | [Cost Estimate](#cost-estimate)                     | Estimated monthly AWS cost by usage                      |
 | [Future Improvements](#future-improvements)         | Features planned for later                               |
+| [Data Retention](#data-retention)                   | How long each kind of data is kept                       |
 | [Troubleshooting](#troubleshooting)                 | Common issues and solutions                              |
 | [Removing Commit History](#removing-commit-history) | Steps to clean commit history when using as a template   |
 | [Credits](#credits)                                 | Contributors and acknowledgments                         |
@@ -66,7 +67,7 @@ For complete deployment instructions, see the [Deployment Guide](./docs/deployme
 2. Deploy the stacks: `npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack`.
 3. Build and publish the site, then create your first user in the Cognito console: `bash backend/scripts/deploy-frontend.sh`.
 
-`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild, including publishing the website (see the guide).
+`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild, including publishing the website. CDK must be bootstrapped once by an administrator first (see the guide).
 
 ---
 
@@ -97,6 +98,23 @@ A 30-minute recording costs about **$1.23** to process (about $0.04 per minute o
 ## Future Improvements
 
 Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements/README.md).
+
+---
+
+## Data Retention
+
+ACoRN keeps identifying data for **90 days** and anonymized data until someone deletes it.
+
+| Data | Where | Kept for |
+| :--- | :--- | :--- |
+| Original audio | S3 `raw/` | 90 days |
+| Working files that are not anonymized (transcripts in the original language, translations, Whisper output) | S3 `work/` | 90 days |
+| Personal details removed during anonymization (the original text behind each `[PII-…]` token) | DynamoDB token-map table, KMS-encrypted | 90 days (DynamoDB TTL on `expiresAt`) |
+| Application and API logs | CloudWatch Logs | 90 days |
+| Anonymized transcripts and analysis notes | S3 `clean/` | Until deleted |
+| Reports | S3 `reports/` and the programs table | Until deleted |
+
+Expired S3 objects are removed by lifecycle rules, including old object versions (the bucket is versioned). DynamoDB usually deletes expired token-map items within 48 hours of their expiry time. Point-in-time recovery keeps restorable copies of the DynamoDB tables for up to 35 days. To change a period, see `backend/lib/constructs/storage-construct.ts` (S3 and token map), `TOKEN_MAP_RETENTION_DAYS` in `backend/lambda/redactor/handler.py`, and the log groups in `backend/lib/api-stack.ts`.
 
 ---
 

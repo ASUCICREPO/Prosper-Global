@@ -131,6 +131,22 @@ print_status "Repository: $GITHUB_REPO"
 print_status "Branch: $SOURCE_BRANCH"
 echo ""
 
+# ─── CDK bootstrap (one time per account and region) ───────────────────────
+# The build role is deliberately narrow: it deploys through the CDK bootstrap roles and
+# cannot create them. An administrator bootstraps the account once.
+BOOTSTRAP_STATUS=$(aws cloudformation describe-stacks --stack-name CDKToolkit --region "$AWS_REGION" \
+  --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "NONE")
+if [[ "$BOOTSTRAP_STATUS" != *_COMPLETE ]] || [[ "$BOOTSTRAP_STATUS" == *ROLLBACK* ]]; then
+  echo ""
+  echo "CDK is not bootstrapped in $AWS_ACCOUNT_ID / $AWS_REGION (CDKToolkit: $BOOTSTRAP_STATUS)."
+  echo "An administrator runs this once, for example in AWS CloudShell (Node.js is preinstalled):"
+  echo ""
+  echo "    npx aws-cdk@2.1147.0 bootstrap aws://$AWS_ACCOUNT_ID/$AWS_REGION"
+  echo ""
+  echo "Then run ./deploy.sh again."
+  exit 1
+fi
+
 # ─── Check for existing deployment (redeploy shortcut) ─────────────────────
 EXISTING_PROJECT=$(aws codebuild batch-get-projects --names "$CODEBUILD_PROJECT_NAME" \
   --query 'projects[0].name' --output text 2>/dev/null || echo "")
@@ -185,6 +201,7 @@ print_status "Checking IAM role: $ROLE_NAME"
 if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then
   print_success "IAM role exists"
   ROLE_ARN=$(aws iam get-role --role-name "$ROLE_NAME" --query 'Role.Arn' --output text)
+  NEW_ROLE=false
 else
   print_status "Creating IAM role..."
   TRUST_DOC='{
@@ -201,12 +218,49 @@ else
     --assume-role-policy-document "$TRUST_DOC" \
     --query 'Role.Arn' --output text)
 
-  # Broad deployment policy — CDK needs to create all infrastructure
-  aws iam attach-role-policy \
-    --role-name "$ROLE_NAME" \
-    --policy-arn "arn:aws:iam::aws:policy/AdministratorAccess"
+  print_success "IAM role created"
+  NEW_ROLE=true
+fi
 
-  print_success "IAM role created (AdministratorAccess — sandbox only)"
+# Least privilege: CDK deploys through its bootstrap roles (cdk-*), so the build itself only
+# assumes those roles, reads stack outputs, publishes the website (site bucket + CloudFront),
+# checks for the Whisper model, pulls the code through the connection and writes its logs.
+BUILD_POLICY=$(cat <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "CdkBootstrapRoles", "Effect": "Allow", "Action": "sts:AssumeRole",
+     "Resource": "arn:aws:iam::$AWS_ACCOUNT_ID:role/cdk-*"},
+    {"Sid": "ReadStacks", "Effect": "Allow", "Action": "cloudformation:DescribeStacks",
+     "Resource": ["arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/Acorn*/*",
+                  "arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/CDKToolkit/*"]},
+    {"Sid": "BootstrapVersion", "Effect": "Allow", "Action": "ssm:GetParameter",
+     "Resource": "arn:aws:ssm:$AWS_REGION:$AWS_ACCOUNT_ID:parameter/cdk-bootstrap/*"},
+    {"Sid": "PublishWebsite", "Effect": "Allow",
+     "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+     "Resource": ["arn:aws:s3:::acornhostingstack-sitebucket*", "arn:aws:s3:::acornhostingstack-sitebucket*/*"]},
+    {"Sid": "RefreshCloudFront", "Effect": "Allow", "Action": "cloudfront:CreateInvalidation",
+     "Resource": "arn:aws:cloudfront::$AWS_ACCOUNT_ID:distribution/*"},
+    {"Sid": "FindWhisperModel", "Effect": "Allow", "Action": "s3:ListBucket",
+     "Resource": "arn:aws:s3:::acorncorestack-storagedatabucket*"},
+    {"Sid": "PullCode", "Effect": "Allow",
+     "Action": ["codeconnections:UseConnection", "codeconnections:GetConnectionToken",
+                "codestar-connections:UseConnection", "codestar-connections:GetConnectionToken"],
+     "Resource": "$CONNECTION_ARN"},
+    {"Sid": "BuildLogs", "Effect": "Allow",
+     "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+     "Resource": "arn:aws:logs:$AWS_REGION:$AWS_ACCOUNT_ID:log-group:/aws/codebuild/$CODEBUILD_PROJECT_NAME*"}
+  ]
+}
+EOF
+)
+aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name acorn-deploy --policy-document "$BUILD_POLICY"
+# Older versions of this script attached AdministratorAccess: remove it
+aws iam detach-role-policy --role-name "$ROLE_NAME" \
+  --policy-arn "arn:aws:iam::aws:policy/AdministratorAccess" 2>/dev/null && \
+  print_status "Removed AdministratorAccess from $ROLE_NAME" || true
+print_success "IAM role has the least-privilege deploy policy"
+if [ "$NEW_ROLE" = "true" ]; then
   print_status "Waiting 10s for IAM propagation..."
   sleep 10
 fi
@@ -330,6 +384,9 @@ except: pass
 
   sleep 3
 done
+
+# Keep build logs for 90 days, like the app logs
+MSYS_NO_PATHCONV=1 aws logs put-retention-policy --log-group-name "$LOG_GROUP" --retention-in-days 90 \n  --region "$AWS_REGION" 2>/dev/null || true
 
 # ─── Final Status ───────────────────────────────────────────────────────────
 echo ""
