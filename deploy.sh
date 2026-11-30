@@ -1,230 +1,185 @@
 #!/bin/bash
-# ACoRN — Deployment via CodeBuild
-# Creates a CodeBuild project and kicks off the build remotely. The build deploys the
-# CDK stacks and publishes the website to S3 + CloudFront (see buildspec.yml).
-# No local Node.js, CDK, or npm required — only AWS CLI.
+# ACoRN — one-command deployment
+#
+#   ./deploy.sh                 deploy, or redeploy with the saved settings
+#   ./deploy.sh --reconfigure   ask the setup questions again
+#
+# Needs only the AWS CLI (v2), signed in as an administrator of the target account, and git
+# (or Python, if the code was downloaded as a zip). Node.js, CDK and Docker are not needed locally.
+#
+# What it does:
+#   1. Bootstraps CDK in the account and region if needed (one CloudFormation stack, CDKToolkit).
+#   2. Packages this code and uploads it to a private S3 bucket.
+#   3. Creates or updates a CodeBuild project with a least-privilege role and runs the build:
+#      tests, CDK deploy, website publish (S3 + CloudFront), optional Whisper backup.
+#   4. Invites the first user by email and prints the website address.
 
 set -euo pipefail
 
 # ─── Configuration ──────────────────────────────────────────────────────────
 STACK_PREFIX="Acorn"
 CODEBUILD_PROJECT_NAME="acorn-deployment"
+ROLE_NAME="acorn-codebuild-role"
+CDK_QUALIFIER="hnb659fds"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+BOOTSTRAP_TEMPLATE="$ROOT/backend/scripts/cdk-bootstrap-template.yaml"
 
-# Branch: use --branch flag, DEPLOY_BRANCH env var, or default to current branch
-SOURCE_BRANCH=""
+RECONFIGURE=false
 for arg in "$@"; do
-  if [[ "$arg" == --branch=* ]]; then
-    SOURCE_BRANCH="${arg#--branch=}"
-  fi
+  case "$arg" in
+    --reconfigure) RECONFIGURE=true ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $arg (use --reconfigure or --help)"; exit 1 ;;
+  esac
 done
-SOURCE_BRANCH="${SOURCE_BRANCH:-${DEPLOY_BRANCH:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")}}"
 
-# Auto-detect repository URL from git remote
-REPOSITORY_URL=$(git remote get-url origin 2>/dev/null || echo "")
-if [ -z "$REPOSITORY_URL" ]; then
-  read -p "GitHub repository URL (e.g., https://github.com/org/repo): " REPOSITORY_URL
-  [ -z "$REPOSITORY_URL" ] && { echo "ERROR: Repository URL is required."; exit 1; }
-fi
-# Ensure HTTPS format for CodeBuild
-if [[ "$REPOSITORY_URL" == git@* ]]; then
-  REPOSITORY_URL=$(echo "$REPOSITORY_URL" | sed 's|git@github.com:|https://github.com/|')
-fi
-if [[ ! "$REPOSITORY_URL" == *.git ]]; then
-  REPOSITORY_URL="${REPOSITORY_URL}.git"
-fi
-
-# owner/repo, for display only
-GITHUB_REPO=$(echo "$REPOSITORY_URL" | sed -E 's|https://github.com/||;s|\.git$||')
-
-# Color codes
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
 NC='\033[0m'
-
 print_status() { echo -e "${BLUE}[INFO]${NC} $1"; }
 print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
+print_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
 print_error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
-# ─── CodeConnections (GitHub App) source credential ─────────────────────────
-# CodeBuild clones the (private) repo using an AWS CodeConnections GitHub App
-# connection instead of a stored Personal Access Token. The connection is a
-# durable, account-level, self-refreshing credential — created once, reused by
-# every future deploy, with no token to store or rotate.
-CONNECTION_NAME="acorn-github"
-CONNECTION_ARN=""
-
-CONNECTION_STATUS=""
-find_connection() {
-  CONNECTION_ARN=""
-  CONNECTION_STATUS=""
-  local arn
-  arn=$(aws codeconnections list-connections --region "$AWS_REGION" \
-    --query "Connections[?ConnectionName=='$CONNECTION_NAME'].ConnectionArn | [0]" \
-    --output text 2>/dev/null || echo "")
-  if [ -z "$arn" ] || [ "$arn" = "None" ]; then
-    return 0
-  fi
-  CONNECTION_ARN="$arn"
-  CONNECTION_STATUS=$(aws codeconnections get-connection --connection-arn "$arn" --region "$AWS_REGION" \
-    --query 'Connection.ConnectionStatus' --output text 2>/dev/null || echo "")
+stack_output() { # stack key
+  aws cloudformation describe-stacks --stack-name "$1" --region "$AWS_REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]" --output text 2>/dev/null || echo ""
 }
 
-ensure_connection() {
-  find_connection
-  local status="$CONNECTION_STATUS"
-
-  if [ -z "$CONNECTION_ARN" ]; then
-    print_status "Creating CodeConnections GitHub App connection: $CONNECTION_NAME"
-    CONNECTION_ARN=$(aws codeconnections create-connection \
-      --provider-type GitHub \
-      --connection-name "$CONNECTION_NAME" \
-      --region "$AWS_REGION" \
-      --query 'ConnectionArn' --output text 2>/dev/null || echo "")
-    [ -z "$CONNECTION_ARN" ] && print_error "Failed to create CodeConnections connection."
-    status="PENDING"
-  fi
-
-  if [ "$status" != "AVAILABLE" ]; then
-    echo ""
-    echo "============================================"
-    echo "  ONE-TIME STEP: Authorize the GitHub connection"
-    echo "============================================"
-    echo ""
-    echo "A CodeConnections connection has been created but needs a one-time"
-    echo "authorization in the AWS console before deployments can pull your repo."
-    echo "This connects AWS to GitHub securely — no long-lived token is stored."
-    echo ""
-    echo "  1. Open the CodeConnections console:"
-    echo "     https://console.aws.amazon.com/codesuite/settings/connections?region=$AWS_REGION"
-    echo "  2. Select the connection named:  $CONNECTION_NAME"
-    echo "  3. Choose 'Update pending connection'."
-    echo "  4. In the GitHub popup, install/authorize the 'AWS Connector for GitHub'"
-    echo "     app and grant it access to your ACoRN repository."
-    echo "  5. The connection status becomes 'Available'."
-    echo ""
-    echo "Then re-run this script to continue the deployment:"
-    echo "     ./deploy.sh"
-    echo ""
-    echo "============================================"
-    exit 0
-  fi
-
-  print_success "CodeConnections connection is available"
-}
-
-# ─── Pre-flight checks ─────────────────────────────────────────────────────
+# ─── Pre-flight ─────────────────────────────────────────────────────────────
 echo "============================================"
 echo "  ACoRN — Deployment"
 echo "============================================"
 echo ""
 
 command -v aws >/dev/null 2>&1 || print_error "AWS CLI not found. Install: https://aws.amazon.com/cli/"
+export AWS_PAGER=""
 
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) || \
-  print_error "AWS credentials not configured. Run 'aws sso login' or configure credentials."
+  print_error "AWS credentials not configured or expired. Sign in (for example 'aws sso login') and run again."
 AWS_REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || echo "us-east-1")}}
+AWS_REGION=${AWS_REGION:-us-east-1}
+SOURCE_BUCKET="acorn-deploy-source-${AWS_ACCOUNT_ID}-${AWS_REGION}"
 
-print_status "AWS Account: $AWS_ACCOUNT_ID"
-print_status "Region: $AWS_REGION"
-print_status "Repository: $GITHUB_REPO"
-print_status "Branch: $SOURCE_BRANCH"
+print_status "AWS account: $AWS_ACCOUNT_ID"
+print_status "Region:      $AWS_REGION"
 echo ""
 
-# ─── CDK bootstrap (one time per account and region) ───────────────────────
-# The build role is deliberately narrow: it deploys through the CDK bootstrap roles and
-# cannot create them. An administrator bootstraps the account once.
-BOOTSTRAP_STATUS=$(aws cloudformation describe-stacks --stack-name CDKToolkit --region "$AWS_REGION" \
-  --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "NONE")
-if [[ "$BOOTSTRAP_STATUS" != *_COMPLETE ]] || [[ "$BOOTSTRAP_STATUS" == *ROLLBACK* ]]; then
-  echo ""
-  echo "CDK is not bootstrapped in $AWS_ACCOUNT_ID / $AWS_REGION (CDKToolkit: $BOOTSTRAP_STATUS)."
-  echo "An administrator runs this once, for example in AWS CloudShell (Node.js is preinstalled):"
-  echo ""
-  echo "    npx aws-cdk@2.1147.0 bootstrap aws://$AWS_ACCOUNT_ID/$AWS_REGION"
-  echo ""
-  echo "Then run ./deploy.sh again."
-  exit 1
-fi
-
-# ─── Check for existing deployment (redeploy shortcut) ─────────────────────
-EXISTING_PROJECT=$(aws codebuild batch-get-projects --names "$CODEBUILD_PROJECT_NAME" \
+# ─── Settings: first run or --reconfigure asks; later runs reuse them ──────
+EXISTING_PROJECT=$(aws codebuild batch-get-projects --names "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" \
   --query 'projects[0].name' --output text 2>/dev/null || echo "")
+[ "$EXISTING_PROJECT" = "None" ] && EXISTING_PROJECT=""
 
-RECONFIGURE=false
-for arg in "$@"; do
-  if [[ "$arg" == "--reconfigure" ]]; then
-    RECONFIGURE=true
-  fi
-done
-
-if [ "$EXISTING_PROJECT" = "$CODEBUILD_PROJECT_NAME" ] && [ "$RECONFIGURE" = "false" ]; then
-  print_status "Existing deployment found. Starting redeploy..."
-  echo ""
-  echo "  (Use --reconfigure to update the CodeBuild project settings)"
-  echo ""
-
-  BUILD_ID=$(aws codebuild start-build \
-    --project-name "$CODEBUILD_PROJECT_NAME" \
-    --source-version "$SOURCE_BRANCH" \
-    --environment-variables-override "[{\"name\":\"DEPLOY_MODE\",\"value\":\"full\",\"type\":\"PLAINTEXT\"}]" \
-    --query 'build.id' \
-    --output text)
-
-  [ -z "$BUILD_ID" ] && print_error "Failed to start build"
-  print_success "Build started: $BUILD_ID"
-
-  SKIP_SETUP=true
+ENABLE_WHISPER="false"
+FIRST_USER_EMAIL=""
+if [ -n "$EXISTING_PROJECT" ] && [ "$RECONFIGURE" = "false" ]; then
+  ENABLE_WHISPER=$(aws codebuild batch-get-projects --names "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" \
+    --query "projects[0].environment.environmentVariables[?name=='ENABLE_WHISPER'].value | [0]" --output text 2>/dev/null || echo "false")
+  [ "$ENABLE_WHISPER" = "true" ] || ENABLE_WHISPER="false"
+  print_status "Existing deployment found: redeploying with the saved settings (Whisper backup: $ENABLE_WHISPER)."
+  print_status "Use ./deploy.sh --reconfigure to change them."
 else
-  SKIP_SETUP=false
-
-  # ─── Step 0: Ensure the CodeConnections connection is authorized ────────────
-  ensure_connection
-
-  # ─── Confirm and proceed ────────────────────────────────────────────────────
+  echo "First user: ACoRN has no sign-up page. Enter the email address of the first person who"
+  echo "should sign in; they receive an invitation with a temporary password. Leave blank to skip."
+  read -r -p "First user's email: " FIRST_USER_EMAIL
+  FIRST_USER_EMAIL="${FIRST_USER_EMAIL%$'\r'}"
+  echo ""
+  echo "Whisper backup: a second speech-to-text engine for recordings Amazon Transcribe can't read"
+  echo "reliably. It runs on a GPU (ml.g4dn.xlarge, SageMaker asynchronous inference) that scales to zero"
+  echo "when idle, and needs that instance quota in the account. Without it, those recordings stop with"
+  echo "a clear reason. It can be turned on later with ./deploy.sh --reconfigure."
+  read -r -p "Turn on the Whisper backup? (y/N): " WHISPER_ANSWER
+  [[ "${WHISPER_ANSWER%$'\r'}" =~ ^[Yy]$ ]] && ENABLE_WHISPER="true"
   echo ""
   echo "─────────────────────────────────────────"
-  echo "  Repository:  $GITHUB_REPO"
-  echo "  Account:     $AWS_ACCOUNT_ID"
-  echo "  Region:      $AWS_REGION"
+  echo "  Account:        $AWS_ACCOUNT_ID"
+  echo "  Region:         $AWS_REGION"
+  echo "  First user:     ${FIRST_USER_EMAIL:-<none>}"
+  echo "  Whisper backup: $ENABLE_WHISPER"
   echo "─────────────────────────────────────────"
-  echo ""
-  read -p "Proceed with deployment? (y/N): " CONFIRM
-  [[ ! "$CONFIRM" =~ ^[Yy]$ ]] && { echo "Cancelled."; exit 0; }
+  read -r -p "Deploy ACoRN with these settings? (y/N): " CONFIRM
+  [[ "${CONFIRM%$'\r'}" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
+fi
+echo ""
+
+# ─── 1. CDK bootstrap (once per account and region) ────────────────────────
+TEMPLATE_VERSION=$(grep -A6 '^  CdkBootstrapVersion:' "$BOOTSTRAP_TEMPLATE" | sed -n 's/.*Value: "\([0-9]*\)".*/\1/p')
+CURRENT_VERSION=$(aws ssm get-parameter --name "/cdk-bootstrap/$CDK_QUALIFIER/version" --region "$AWS_REGION" \
+  --query Parameter.Value --output text 2>/dev/null || echo "0")
+if [ "${CURRENT_VERSION:-0}" -lt "$TEMPLATE_VERSION" ] 2>/dev/null; then
+  print_status "Bootstrapping CDK (version $TEMPLATE_VERSION; found ${CURRENT_VERSION:-none})..."
+  aws cloudformation deploy --stack-name CDKToolkit --region "$AWS_REGION" \
+    --template-file "$BOOTSTRAP_TEMPLATE" --capabilities CAPABILITY_NAMED_IAM \
+    --no-fail-on-empty-changeset >/dev/null || print_error "CDK bootstrap failed. Check the CDKToolkit stack in CloudFormation."
+  print_success "CDK bootstrapped"
+else
+  print_success "CDK already bootstrapped (version $CURRENT_VERSION)"
 fi
 
-# ─── Create IAM Service Role for CodeBuild ──────────────────────────────────
-if [ "$SKIP_SETUP" = "false" ]; then
-ROLE_NAME="acorn-codebuild-role"
-print_status "Checking IAM role: $ROLE_NAME"
+# ─── 2. Package the code and upload it ──────────────────────────────────────
+if ! aws s3api head-bucket --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" >/dev/null 2>&1; then
+  print_status "Creating the deployment source bucket: $SOURCE_BUCKET"
+  if [ "$AWS_REGION" = "us-east-1" ]; then
+    aws s3api create-bucket --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" >/dev/null
+  else
+    aws s3api create-bucket --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" \
+      --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
+  fi
+  aws s3api put-public-access-block --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" \
+    --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+  aws s3api put-bucket-policy --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" --policy "{
+    \"Version\":\"2012-10-17\",
+    \"Statement\":[{\"Sid\":\"HttpsOnly\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:*\",
+      \"Resource\":[\"arn:aws:s3:::$SOURCE_BUCKET\",\"arn:aws:s3:::$SOURCE_BUCKET/*\"],
+      \"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}]}"
+  aws s3api put-bucket-lifecycle-configuration --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" \
+    --lifecycle-configuration '{"Rules":[{"ID":"ExpireOldPackages","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":30}}]}'
+fi
 
+WORK_DIR=$(mktemp -d)
+trap 'rm -rf "$WORK_DIR"' EXIT
+PACKAGE="$WORK_DIR/source.zip"
+if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
+    print_warning "Uncommitted changes are not deployed: the package is the last commit ($(git -C "$ROOT" rev-parse --short HEAD))."
+  fi
+  git -C "$ROOT" archive --format=zip -o "$PACKAGE" HEAD
+else
+  PY=$(command -v python3 || command -v python || true)
+  [ -n "$PY" ] || print_error "Packaging needs git or Python."
+  "$PY" - "$ROOT" "$PACKAGE" <<'PYTHON'
+import os, sys, zipfile
+root, out = sys.argv[1], sys.argv[2]
+skip = {'node_modules', '.git', '.next', 'out', 'cdk.out', '__pycache__', '.venv'}
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in skip]
+        for f in files:
+            p = os.path.join(d, f)
+            if not f.startswith('.env'):
+                z.write(p, os.path.relpath(p, root))
+PYTHON
+fi
+SOURCE_KEY="source/acorn-$(date +%Y%m%d-%H%M%S).zip"
+aws s3 cp "$PACKAGE" "s3://$SOURCE_BUCKET/$SOURCE_KEY" --region "$AWS_REGION" --only-show-errors
+print_success "Code uploaded: s3://$SOURCE_BUCKET/$SOURCE_KEY"
+
+# ─── 3. CodeBuild role (least privilege) ────────────────────────────────────
 if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then
-  print_success "IAM role exists"
   ROLE_ARN=$(aws iam get-role --role-name "$ROLE_NAME" --query 'Role.Arn' --output text)
   NEW_ROLE=false
 else
-  print_status "Creating IAM role..."
-  TRUST_DOC='{
-    "Version":"2012-10-17",
-    "Statement":[{
-      "Effect":"Allow",
-      "Principal":{"Service":"codebuild.amazonaws.com"},
-      "Action":"sts:AssumeRole"
-    }]
-  }'
-
-  ROLE_ARN=$(aws iam create-role \
-    --role-name "$ROLE_NAME" \
-    --assume-role-policy-document "$TRUST_DOC" \
-    --query 'Role.Arn' --output text)
-
-  print_success "IAM role created"
+  print_status "Creating IAM role: $ROLE_NAME"
+  ROLE_ARN=$(aws iam create-role --role-name "$ROLE_NAME" --query 'Role.Arn' --output text \
+    --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}')
   NEW_ROLE=true
 fi
 
-# Least privilege: CDK deploys through its bootstrap roles (cdk-*), so the build itself only
-# assumes those roles, reads stack outputs, publishes the website (site bucket + CloudFront),
-# checks for the Whisper model, pulls the code through the connection and writes its logs.
+# CloudFormation deploys through the CDK bootstrap roles (cdk-*), so the build only assumes those
+# roles, reads stack outputs, publishes the website, handles the Whisper model, reads its source
+# package and writes its own logs.
 BUILD_POLICY=$(cat <<EOF
 {
   "Version": "2012-10-17",
@@ -234,19 +189,21 @@ BUILD_POLICY=$(cat <<EOF
     {"Sid": "ReadStacks", "Effect": "Allow", "Action": "cloudformation:DescribeStacks",
      "Resource": ["arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/Acorn*/*",
                   "arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/CDKToolkit/*"]},
+    {"Sid": "ReadExports", "Effect": "Allow", "Action": "cloudformation:ListExports", "Resource": "*"},
     {"Sid": "BootstrapVersion", "Effect": "Allow", "Action": "ssm:GetParameter",
      "Resource": "arn:aws:ssm:$AWS_REGION:$AWS_ACCOUNT_ID:parameter/cdk-bootstrap/*"},
+    {"Sid": "ReadSource", "Effect": "Allow",
+     "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetBucketAcl", "s3:GetBucketLocation"],
+     "Resource": ["arn:aws:s3:::$SOURCE_BUCKET", "arn:aws:s3:::$SOURCE_BUCKET/*"]},
     {"Sid": "PublishWebsite", "Effect": "Allow",
      "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
      "Resource": ["arn:aws:s3:::acornhostingstack-sitebucket*", "arn:aws:s3:::acornhostingstack-sitebucket*/*"]},
     {"Sid": "RefreshCloudFront", "Effect": "Allow", "Action": "cloudfront:CreateInvalidation",
      "Resource": "arn:aws:cloudfront::$AWS_ACCOUNT_ID:distribution/*"},
-    {"Sid": "FindWhisperModel", "Effect": "Allow", "Action": "s3:ListBucket",
+    {"Sid": "WhisperModelList", "Effect": "Allow", "Action": "s3:ListBucket",
      "Resource": "arn:aws:s3:::acorncorestack-storagedatabucket*"},
-    {"Sid": "PullCode", "Effect": "Allow",
-     "Action": ["codeconnections:UseConnection", "codeconnections:GetConnectionToken",
-                "codestar-connections:UseConnection", "codestar-connections:GetConnectionToken"],
-     "Resource": "$CONNECTION_ARN"},
+    {"Sid": "WhisperModelUpload", "Effect": "Allow", "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+     "Resource": "arn:aws:s3:::acorncorestack-storagedatabucket*/models/*"},
     {"Sid": "BuildLogs", "Effect": "Allow",
      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
      "Resource": "arn:aws:logs:$AWS_REGION:$AWS_ACCOUNT_ID:log-group:/aws/codebuild/$CODEBUILD_PROJECT_NAME*"}
@@ -255,167 +212,112 @@ BUILD_POLICY=$(cat <<EOF
 EOF
 )
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name acorn-deploy --policy-document "$BUILD_POLICY"
-# Older versions of this script attached AdministratorAccess: remove it
+# Older versions of this script attached AdministratorAccess
 aws iam detach-role-policy --role-name "$ROLE_NAME" \
-  --policy-arn "arn:aws:iam::aws:policy/AdministratorAccess" 2>/dev/null && \
+  --policy-arn "arn:aws:iam::aws:policy/AdministratorAccess" >/dev/null 2>&1 && \
   print_status "Removed AdministratorAccess from $ROLE_NAME" || true
-print_success "IAM role has the least-privilege deploy policy"
+print_success "Build role ready (least privilege)"
 if [ "$NEW_ROLE" = "true" ]; then
-  print_status "Waiting 10s for IAM propagation..."
+  print_status "Waiting 10 seconds for the new role to be usable..."
   sleep 10
 fi
 
-# ─── Create or Update CodeBuild Project ─────────────────────────────────────
-print_status "Setting up CodeBuild project: $CODEBUILD_PROJECT_NAME"
-
+# ─── 4. CodeBuild project ───────────────────────────────────────────────────
 ENVIRONMENT=$(cat <<EOF
 {
   "type": "ARM_CONTAINER",
   "image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
   "computeType": "BUILD_GENERAL1_MEDIUM",
-  "privilegedMode": true,
+  "privilegedMode": false,
   "environmentVariables": [
     {"name": "CDK_DEFAULT_REGION", "value": "$AWS_REGION", "type": "PLAINTEXT"},
     {"name": "CDK_DEFAULT_ACCOUNT", "value": "$AWS_ACCOUNT_ID", "type": "PLAINTEXT"},
-    {"name": "AWS_DEFAULT_REGION", "value": "$AWS_REGION", "type": "PLAINTEXT"}
+    {"name": "AWS_DEFAULT_REGION", "value": "$AWS_REGION", "type": "PLAINTEXT"},
+    {"name": "ENABLE_WHISPER", "value": "$ENABLE_WHISPER", "type": "PLAINTEXT"}
   ]
 }
 EOF
 )
-
-SOURCE="{\"type\":\"GITHUB\",\"location\":\"$REPOSITORY_URL\",\"buildspec\":\"buildspec.yml\",\"auth\":{\"type\":\"CODECONNECTIONS\",\"resource\":\"$CONNECTION_ARN\"}}"
-ARTIFACTS='{"type":"NO_ARTIFACTS"}'
-
-if aws codebuild batch-get-projects --names "$CODEBUILD_PROJECT_NAME" --query 'projects[0].name' --output text 2>/dev/null | grep -q "$CODEBUILD_PROJECT_NAME"; then
-  print_status "Updating existing CodeBuild project..."
-  aws codebuild update-project \
-    --name "$CODEBUILD_PROJECT_NAME" \
-    --source "$SOURCE" \
-    --source-version "$SOURCE_BRANCH" \
-    --artifacts "$ARTIFACTS" \
-    --environment "$ENVIRONMENT" \
-    --service-role "$ROLE_ARN" \
-    --output json > /dev/null
+SOURCE="{\"type\":\"S3\",\"location\":\"$SOURCE_BUCKET/$SOURCE_KEY\",\"buildspec\":\"buildspec.yml\"}"
+if [ -n "$EXISTING_PROJECT" ]; then
+  aws codebuild update-project --name "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" \
+    --source "$SOURCE" --source-version "" --artifacts '{"type":"NO_ARTIFACTS"}' \
+    --environment "$ENVIRONMENT" --service-role "$ROLE_ARN" --timeout-in-minutes 120 >/dev/null
 else
-  print_status "Creating CodeBuild project..."
-  aws codebuild create-project \
-    --name "$CODEBUILD_PROJECT_NAME" \
-    --source "$SOURCE" \
-    --source-version "$SOURCE_BRANCH" \
-    --artifacts "$ARTIFACTS" \
-    --environment "$ENVIRONMENT" \
-    --service-role "$ROLE_ARN" \
-    --output json > /dev/null || print_error "Failed to create CodeBuild project."
+  aws codebuild create-project --name "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" \
+    --source "$SOURCE" --artifacts '{"type":"NO_ARTIFACTS"}' \
+    --environment "$ENVIRONMENT" --service-role "$ROLE_ARN" --timeout-in-minutes 120 >/dev/null || \
+    print_error "Could not create the CodeBuild project."
 fi
-print_success "CodeBuild project ready"
+print_success "CodeBuild project ready: $CODEBUILD_PROJECT_NAME"
 
-# ─── Start Build ────────────────────────────────────────────────────────────
-echo ""
-print_status "Starting deployment build..."
-BUILD_ID=$(aws codebuild start-build \
-  --project-name "$CODEBUILD_PROJECT_NAME" \
-  --source-version "$SOURCE_BRANCH" \
-  --environment-variables-override "[{\"name\":\"DEPLOY_MODE\",\"value\":\"full\",\"type\":\"PLAINTEXT\"}]" \
-  --query 'build.id' \
-  --output text)
-
-[ -z "$BUILD_ID" ] && print_error "Failed to start build"
+# ─── 5. Build ───────────────────────────────────────────────────────────────
+BUILD_ID=$(aws codebuild start-build --project-name "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" \
+  --query 'build.id' --output text)
+[ -n "$BUILD_ID" ] || print_error "Failed to start the build."
 print_success "Build started: $BUILD_ID"
-
-fi  # end SKIP_SETUP
-
-# ─── Stream Logs ────────────────────────────────────────────────────────────
 echo ""
-print_status "Streaming build logs (Ctrl+C to stop watching — build continues in background)..."
+print_status "Build log (takes about 15-25 minutes; Ctrl+C stops watching, the build continues):"
 echo ""
 
 LOG_GROUP="/aws/codebuild/$CODEBUILD_PROJECT_NAME"
-LOG_STREAM=$(echo "$BUILD_ID" | cut -d':' -f2)
-
-sleep 5  # Wait for logs to start
-
+LOG_STREAM="${BUILD_ID#*:}"
+NEXT_TOKEN=""
 BUILD_STATUS="IN_PROGRESS"
-LAST_TOKEN=""
-
-while [ "$BUILD_STATUS" = "IN_PROGRESS" ]; do
-  # Get logs
-  if [ -z "$LAST_TOKEN" ]; then
-    LOG_OUTPUT=$(aws logs get-log-events \
-      --log-group-name "$LOG_GROUP" \
-      --log-stream-name "$LOG_STREAM" \
-      --start-from-head \
-      --output json \
-      --region "$AWS_REGION" 2>/dev/null || echo "")
+FAILED_CHECKS=0
+while true; do
+  if [ -n "$NEXT_TOKEN" ]; then TOKEN_ARG=(--next-token "$NEXT_TOKEN"); else TOKEN_ARG=(--start-from-head); fi
+  if EVENTS=$(aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$LOG_STREAM" \
+      "${TOKEN_ARG[@]}" --region "$AWS_REGION" --query '[nextForwardToken, events[].message]' \
+      --output text 2>/dev/null); then
+    NEW_TOKEN=$(printf '%s\n' "$EVENTS" | head -n 1)
+    printf '%s\n' "$EVENTS" | tail -n +2 | grep -v '^\[Container\]' | grep -v '^None$' || true
+    [ -n "$NEW_TOKEN" ] && NEXT_TOKEN="$NEW_TOKEN"
+  fi
+  if STATUS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" --region "$AWS_REGION" \
+      --query 'builds[0].buildStatus' --output text 2>/dev/null); then
+    FAILED_CHECKS=0
+    BUILD_STATUS="$STATUS"
+    [ "$BUILD_STATUS" != "IN_PROGRESS" ] && break
   else
-    LOG_OUTPUT=$(aws logs get-log-events \
-      --log-group-name "$LOG_GROUP" \
-      --log-stream-name "$LOG_STREAM" \
-      --next-token "$LAST_TOKEN" \
-      --output json \
-      --region "$AWS_REGION" 2>/dev/null || echo "")
+    FAILED_CHECKS=$((FAILED_CHECKS + 1))
+    if [ "$FAILED_CHECKS" -ge 10 ]; then
+      print_warning "Lost contact with AWS (credentials expired?). The build continues in CodeBuild:"
+      echo "  https://console.aws.amazon.com/codesuite/codebuild/projects/$CODEBUILD_PROJECT_NAME/history?region=$AWS_REGION"
+      exit 1
+    fi
   fi
-
-  # Print log messages
-  if [ -n "$LOG_OUTPUT" ]; then
-    echo "$LOG_OUTPUT" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin)
-    for event in data.get('events', []):
-        msg = event.get('message', '').rstrip()
-        if msg and not msg.startswith('[Container]'):
-            print(msg)
-except: pass
-" 2>/dev/null || true
-
-    LAST_TOKEN=$(echo "$LOG_OUTPUT" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin)
-    print(data.get('nextForwardToken', ''))
-except: pass
-" 2>/dev/null || echo "")
-  fi
-
-  # Check build status
-  BUILD_STATUS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" \
-    --query 'builds[0].buildStatus' --output text \
-    --region "$AWS_REGION" 2>/dev/null || echo "IN_PROGRESS")
-
-  sleep 3
+  sleep 5
 done
 
-# Keep build logs for 90 days, like the app logs
-MSYS_NO_PATHCONV=1 aws logs put-retention-policy --log-group-name "$LOG_GROUP" --retention-in-days 90 \n  --region "$AWS_REGION" 2>/dev/null || true
+MSYS_NO_PATHCONV=1 aws logs put-retention-policy --log-group-name "$LOG_GROUP" --retention-in-days 90 \
+  --region "$AWS_REGION" >/dev/null 2>&1 || true
 
-# ─── Final Status ───────────────────────────────────────────────────────────
 echo ""
-if [ "$BUILD_STATUS" = "SUCCEEDED" ]; then
-  print_success "Deployment completed successfully!"
-  echo ""
+[ "$BUILD_STATUS" = "SUCCEEDED" ] || print_error "Deployment failed ($BUILD_STATUS). Log:
+  https://console.aws.amazon.com/codesuite/codebuild/projects/$CODEBUILD_PROJECT_NAME/build/$BUILD_ID/?region=$AWS_REGION"
 
-  # Extract key outputs
-  SITE_URL=$(aws cloudformation describe-stacks --stack-name "${STACK_PREFIX}HostingStack" --region "$AWS_REGION" \
-    --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text 2>/dev/null || echo "")
-  API_URL=$(aws cloudformation describe-stacks --stack-name "${STACK_PREFIX}ApiStack" --region "$AWS_REGION" \
-    --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text 2>/dev/null || echo "")
-  USER_POOL_ID=$(aws cloudformation describe-stacks --stack-name "${STACK_PREFIX}CoreStack" --region "$AWS_REGION" \
-    --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text 2>/dev/null || echo "")
-
-  echo "============================================"
-  echo ""
-  [ -n "$SITE_URL" ]    && echo "  Website:      $SITE_URL"
-  [ -n "$API_URL" ]     && echo "  API URL:      $API_URL"
-  [ -n "$USER_POOL_ID" ] && echo "  User Pool:    $USER_POOL_ID"
-  echo ""
-  echo "============================================"
-  echo ""
-  echo "Next steps:"
-  echo "  1. Create the first user in the Cognito console (User Pool above); there is no sign-up page"
-  [ -n "$SITE_URL" ] && echo "  2. Open the website: $SITE_URL"
-  echo "  3. Upload a short audio file to test the ACoRN pipeline"
-  echo ""
-else
-  print_error "Deployment failed with status: $BUILD_STATUS
-  Check logs: https://console.aws.amazon.com/codesuite/codebuild/projects/$CODEBUILD_PROJECT_NAME/build/$BUILD_ID/"
+# ─── 6. First user ──────────────────────────────────────────────────────────
+SITE_URL=$(stack_output "${STACK_PREFIX}HostingStack" SiteUrl)
+USER_POOL_ID=$(stack_output "${STACK_PREFIX}CoreStack" UserPoolId)
+if [ -n "$FIRST_USER_EMAIL" ] && [ -n "$USER_POOL_ID" ] && [ "$USER_POOL_ID" != "None" ]; then
+  if aws cognito-idp admin-get-user --user-pool-id "$USER_POOL_ID" --username "$FIRST_USER_EMAIL" \
+      --region "$AWS_REGION" >/dev/null 2>&1; then
+    print_status "User $FIRST_USER_EMAIL already exists."
+  elif aws cognito-idp admin-create-user --user-pool-id "$USER_POOL_ID" --username "$FIRST_USER_EMAIL" \
+      --user-attributes Name=email,Value="$FIRST_USER_EMAIL" Name=email_verified,Value=true \
+      --desired-delivery-mediums EMAIL --region "$AWS_REGION" >/dev/null 2>&1; then
+    print_success "Invitation emailed to $FIRST_USER_EMAIL (temporary password, valid 7 days)."
+  else
+    print_warning "Could not create $FIRST_USER_EMAIL. Add users in the Cognito console (User pool: $USER_POOL_ID)."
+  fi
 fi
+
+print_success "ACoRN is deployed."
+echo ""
+echo "============================================"
+echo "  Website:    ${SITE_URL:-<see AcornHostingStack outputs>}"
+echo "  User pool:  ${USER_POOL_ID:-<see AcornCoreStack outputs>}"
+echo "============================================"
+echo ""
+echo "More users: Cognito console → User pools → $USER_POOL_ID → Create user (an invitation is emailed)."

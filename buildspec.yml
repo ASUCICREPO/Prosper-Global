@@ -63,42 +63,39 @@ phases:
         cdk deploy AcornCoreStack AcornHostingStack AcornApiStack --require-approval never \
           --outputs-file cdk-outputs.json -c siteUrl="$SITE_URL"
 
-        # The optional Whisper backup needs its model in the data bucket first (the endpoint has
-        # no internet access); without it the endpoint cannot start and the stack rolls back.
-        # Without Whisper the app still works: recordings Transcribe can't read stop with a reason.
-        DATA_BUCKET=$(aws cloudformation describe-stacks --stack-name AcornCoreStack --region "$REGION" \
-          --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" --output text)
-        MODEL_KEY=$(aws s3api list-objects-v2 --bucket "$DATA_BUCKET" --prefix models/whisper-large-v3/ \
-          --max-items 1 --query 'Contents[0].Key' --output text 2>/dev/null || echo "None")
-        if [ -n "$MODEL_KEY" ] && [ "$MODEL_KEY" != "None" ]; then
-          echo "Whisper model found: deploying AcornWhisperStack..."
-          cdk deploy AcornWhisperStack --exclusively --require-approval never -c siteUrl="$SITE_URL"
-        else
-          echo "Skipping AcornWhisperStack: no model in s3://$DATA_BUCKET/models/whisper-large-v3/."
-          echo "  To add the Whisper backup later: bash backend/scripts/upload-whisper-model.sh, then run ./deploy.sh again."
-        fi
-
         echo ""
         echo "=== PUBLISHING THE WEBSITE (S3 + CloudFront) ==="
         bash $CODEBUILD_SRC_DIR/backend/scripts/deploy-frontend.sh
+
+        # Optional Whisper backup (ENABLE_WHISPER is set by deploy.sh). Runs after the website so a
+        # Whisper problem (for example no GPU quota) never blocks the app. The endpoint has no
+        # internet access, so its model is copied into the data bucket first.
+        # Without Whisper the app still works: recordings Transcribe can't read stop with a reason.
+        WHISPER_EXISTS=$(aws cloudformation describe-stacks --stack-name AcornWhisperStack --region "$REGION"           --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "")
+        if [ "${ENABLE_WHISPER:-false}" = "true" ] || [ -n "$WHISPER_EXISTS" ]; then
+          echo ""
+          echo "=== WHISPER BACKUP ==="
+          DATA_BUCKET=$(aws cloudformation describe-stacks --stack-name AcornCoreStack --region "$REGION"             --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" --output text)
+          MODEL_KEY=$(aws s3api list-objects-v2 --bucket "$DATA_BUCKET" --prefix models/whisper-large-v3/             --max-items 1 --query 'Contents[0].Key' --output text 2>/dev/null || echo "None")
+          if [ -z "$MODEL_KEY" ] || [ "$MODEL_KEY" = "None" ]; then
+            echo "Copying the Whisper model into s3://$DATA_BUCKET/models/ (about 3 GB)..."
+            bash $CODEBUILD_SRC_DIR/backend/scripts/upload-whisper-model.sh || echo "WARNING: model upload failed"
+          fi
+          if cdk deploy AcornWhisperStack --exclusively --require-approval never -c siteUrl="$SITE_URL"; then
+            echo "Whisper backup deployed."
+          else
+            echo "WARNING: AcornWhisperStack did not deploy. ACoRN works without it. Most common cause: no"
+            echo "  'ml.g4dn.xlarge for endpoint usage' quota (Service Quotas > Amazon SageMaker)."
+          fi
+        else
+          echo "Whisper backup is off (turn it on with ./deploy.sh --reconfigure)."
+        fi
 
         echo ""
         echo "==========================================="
         echo "  DEPLOYMENT COMPLETE"
         echo "==========================================="
-        echo ""
-        for STACK in AcornCoreStack AcornHostingStack AcornApiStack; do
-          echo "--- $STACK ---"
-          aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
-            --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
-            --output table 2>/dev/null || echo "  (not available)"
-          echo ""
-        done
-
-        echo "Next steps:"
-        echo "  1. Create the first user in the Cognito console (UserPoolId above); there is no sign-up page."
-        echo "  2. Open the website: $SITE_URL"
-        echo "  3. Upload a short audio file to test the pipeline."
+        echo "Website: $SITE_URL"
 
   post_build:
     commands:

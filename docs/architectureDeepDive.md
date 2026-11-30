@@ -180,7 +180,7 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
 
 ### Deployment Automation
 
-`deploy.sh` creates a CodeBuild project and an IAM role for it, connects GitHub through an AWS CodeConnections connection, and starts a build. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), bootstraps CDK if needed, runs `cdk deploy --all` with the CloudFront `siteUrl`, and publishes the website to S3 + CloudFront with `backend/scripts/deploy-frontend.sh` (which can also be run on its own). See the [Deployment Guide](./deploymentGuide.md).
+`deploy.sh` is the one-command deployment. It bootstraps CDK if needed (from `backend/scripts/cdk-bootstrap-template.yaml`), packages the last commit and uploads it to a private S3 bucket, creates a CodeBuild project with a least-privilege role (it can only assume the CDK bootstrap roles, read stack outputs, publish the website and copy the Whisper model), runs the build, and invites the first user. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), deploys the Core, Hosting and Api stacks with the CloudFront `siteUrl`, publishes the website to S3 + CloudFront with `backend/scripts/deploy-frontend.sh`, and deploys the Whisper stack only when it is turned on. See the [Deployment Guide](./deploymentGuide.md).
 
 ---
 

@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This guide provides step-by-step instructions for deploying ACoRN.
+This guide explains how to deploy ACoRN into an AWS account with one command, `./deploy.sh`.
 
 ---
 
@@ -9,137 +9,97 @@ This guide provides step-by-step instructions for deploying ACoRN.
 - [Deployment Guide](#deployment-guide)
   - [Requirements](#requirements)
   - [Pre-Deployment](#pre-deployment)
-    - [AWS Account Setup](#aws-account-setup)
-    - [CLI Tools Installation](#cli-tools-installation)
-    - [Environment Configuration](#environment-configuration)
   - [Deployment](#deployment)
-    - [Backend Deployment](#backend-deployment)
-    - [Frontend Deployment](#frontend-deployment)
+    - [Option A: Deploy from AWS CloudShell (Recommended)](#option-a-deploy-from-aws-cloudshell-recommended)
+    - [Option B: Deploy from a Local Terminal](#option-b-deploy-from-a-local-terminal)
+    - [What deploy.sh Does](#what-deploysh-does)
+    - [Redeploying and Changing Settings](#redeploying-and-changing-settings)
   - [Post-Deployment Verification](#post-deployment-verification)
+  - [Adding Users](#adding-users)
+  - [Teardown](#teardown)
   - [Troubleshooting](#troubleshooting)
+  - [Developer Reference: Deploying Without deploy.sh](#developer-reference-deploying-without-deploysh)
 
 ---
 
 ## Requirements
 
-Before you deploy, you must have the following:
-
 ### Accounts
-- [ ] **AWS Account** - [Create an AWS Account](https://aws.amazon.com/)
-- [ ] **Amazon Bedrock model access** for Claude Sonnet 4.6 in your deployment region. The backend calls the cross-region inference profile `us.anthropic.claude-sonnet-4-6`, so deploy in a US region (default `us-east-1`). IAM allows the model in `us-east-1`, `us-east-2` and `us-west-2`. Enable access in the Bedrock console before the first recording is processed.
-- [ ] **Optional (Whisper backup only):** a SageMaker quota of at least 1 `ml.g4dn.xlarge` instance for endpoint usage (check Service Quotas; the endpoint can scale to 2).
-- [ ] **Optional (`deploy.sh` only):** a GitHub repository that holds this code (a fork or clone), and permission to authorize the AWS Connector for GitHub app on it.
+- [ ] **AWS account** where you can sign in as an administrator - [Create an AWS Account](https://aws.amazon.com/)
+- [ ] **Amazon Bedrock model access** for Claude Sonnet 4.6. ACoRN calls the US cross-region inference profile `us.anthropic.claude-sonnet-4-6`, so deploy in a US region (`us-east-1` recommended). Open the Bedrock console → **Model access** and enable Claude Sonnet 4.6 before the first recording is processed.
+- [ ] **Optional, for the Whisper backup only:** a SageMaker quota of at least 1 for **`ml.g4dn.xlarge for endpoint usage`** (Service Quotas → Amazon SageMaker). New accounts often have 0; request an increase before turning Whisper on.
 
-### CLI Tools
-- [ ] **AWS CLI** (v2.x) - [Install AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-- [ ] **Node.js** (v22) and **npm** - [Install Node.js](https://nodejs.org/). CodeBuild uses Node 22.
-- [ ] **AWS CDK** (v2.x) - `backend/package.json` includes the CLI (`npx cdk ...`); `npm install -g aws-cdk` also works.
-- [ ] **Bash** for the helper scripts (`deploy.sh`, `destroy.sh`, `backend/scripts/*.sh`). On Windows use Git Bash or WSL.
-- [ ] **Python 3** with `pip`, only for `upload-whisper-model.sh` (the Whisper backup), and to run the Python tests (`pip install -r backend/requirements-dev.txt`).
+### Local Requirements (only if not using CloudShell)
+- [ ] **AWS CLI** (v2.x) - [Install AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), signed in to the target account (`aws configure` or `aws sso login`)
+- [ ] **Git** - [Install Git](https://git-scm.com/downloads)
+- [ ] **Bash**: on Windows use Git Bash or WSL
 
-### Access Permissions
-- [ ] AWS IAM user/role able to create and update:
-  - CloudFormation and the CDK bootstrap resources
-  - IAM roles and policies
-  - S3, DynamoDB, KMS, Cognito
-  - Lambda, API Gateway, Step Functions, CloudWatch Logs
-  - CloudFront
-  - SageMaker and Application Auto Scaling (Whisper stack)
-  - CodeBuild and CodeConnections (only for `deploy.sh`)
-- [ ] For `deploy.sh`: CDK bootstrapped once in the account and region by an administrator (`npx aws-cdk@2.1147.0 bootstrap aws://<account-id>/<region>`, for example in AWS CloudShell). The CodeBuild role is deliberately narrow and cannot bootstrap.
+> **Note**: You do **not** need Node.js, the AWS CDK, Docker or Python on your machine. The build runs in AWS CodeBuild. If you deploy from **AWS CloudShell**, you need nothing installed at all.
 
-### Software Dependencies
-- [ ] Git - [Install Git](https://git-scm.com/downloads)
+> **No GitHub setup.** `deploy.sh` packages the code you have checked out and uploads it to a private S3 bucket in your account. There is no GitHub token, GitHub App or connection to authorize.
 
 ---
 
 ## Pre-Deployment
 
-### AWS Account Setup
-
-1. **Configure AWS CLI**
-   ```bash
-   aws configure
-   ```
-   Enter your:
-   - AWS Access Key ID
-   - AWS Secret Access Key
-   - Default region: `us-east-1` (a US region is required by the Claude inference profile)
-   - Default output format: `json`
-
-   Check which account you are using:
-   ```bash
-   aws sts get-caller-identity
-   ```
-
-2. **Bootstrap CDK** (first-time CDK users only)
-   ```bash
-   cdk bootstrap aws://<your-account-id>/<region>
-   ```
-   Replace `<your-account-id>` with your 12-digit AWS account ID and `<region>` with your deployment region. `deploy.sh` does this for you when it is needed.
-
-3. **Request Bedrock access** to Claude Sonnet 4.6 in the console, as described under Requirements.
-
-### CLI Tools Installation
-
-1. **Install Node.js dependencies for the backend**
-   ```bash
-   cd backend
-   npm install
-   ```
-
-2. **Install Node.js dependencies for the frontend** (not needed for `deploy-frontend.sh`, which installs them itself)
-   ```bash
-   cd frontend
-   npm install
-   ```
-
-3. **Install AWS CDK globally** (optional; `npx cdk` works from `backend/`)
-   ```bash
-   npm install -g aws-cdk
-   ```
-
-### Environment Configuration
-
-There is no `.env` file for the backend. Configuration comes from CDK context (`-c name=value` on the command line) and from stack outputs.
-
-1. **CDK context** (optional)
-
-   | Context key | Used for | Example |
-   |-------------|----------|---------|
-   | `siteUrl` | CloudFront site URL, added to the CORS allow-list (comma-separated list allowed). Set after the first site deploy. | `https://<distribution-id>.cloudfront.net` |
-
-   `http://localhost:3000` is always allowed. `deploy.sh` (through CodeBuild) reads the CloudFront site URL from `AcornHostingStack` and passes `siteUrl` automatically.
-
-2. **Variables set automatically on the Lambda functions** (listed for reference; you do not set them)
-
-   | Variable | Description |
-   |----------|-------------|
-   | `BUCKET_NAME` | Data bucket |
-   | `ASSESSMENTS_TABLE`, `PROGRAMS_TABLE`, `TOKEN_MAP_TABLE` | DynamoDB tables |
-   | `KMS_KEY_ARN` | Key encrypting the token-map table |
-   | `ALLOWED_ORIGINS` | Comma-separated CORS allow-list |
-   | `STATE_MACHINE_ARN` | Pipeline state machine (upload-validator only) |
-   | `CLAUDE_MODEL_ID` | Bedrock model (translator, redactor, extractor, report-generator) |
-   | `WHISPER_ENDPOINT`, `WHISPER_PREFIX` | Whisper endpoint name (`acorn-whisper`) and S3 prefix (`work/whisper`), for transcribe-handler |
-
-3. **Frontend variables.** `backend/scripts/deploy-frontend.sh` writes `frontend/.env.production.local` from the stack outputs. For local development copy `frontend/.env.local.example` to `frontend/.env.local` and fill in the values:
-
-   | Variable | Description | Stack output |
-   |----------|-------------|--------------|
-   | `NEXT_PUBLIC_API_URL` | API Gateway base URL | `AcornApiStack` `ApiUrl` |
-   | `NEXT_PUBLIC_AWS_REGION` | Deployment region | |
-   | `NEXT_PUBLIC_USER_POOL_ID` | Cognito user pool | `AcornCoreStack` `UserPoolId` |
-   | `NEXT_PUBLIC_USER_POOL_CLIENT_ID` | Cognito app client | `AcornCoreStack` `UserPoolClientId` |
-   | `NEXT_PUBLIC_IDENTITY_POOL_ID` | Cognito identity pool | `AcornCoreStack` `IdentityPoolId` |
-
-   > **Important**: these files are git-ignored. Never commit real account, pool or API identifiers.
+1. **Choose the region.** Use `us-east-1` unless you have a reason not to (see Bedrock above).
+2. **Enable Bedrock access** to Claude Sonnet 4.6 in that region.
+3. **Decide on the Whisper backup.** It adds a GPU speech-to-text engine for recordings Amazon Transcribe can't read reliably. If you want it, check the SageMaker quota above. You can also turn it on later.
+4. **Have an email address ready for the first user.** ACoRN has no sign-up page; the deployment emails this person an invitation.
 
 ---
 
 ## Deployment
 
-There are two ways to deploy. Both end with the same stacks.
+### Option A: Deploy from AWS CloudShell (Recommended)
+
+This option needs nothing installed on your machine.
+
+1. Sign in to the [AWS Console](https://console.aws.amazon.com/) and switch to the region you chose (top-right).
+2. Click the **CloudShell** icon (terminal icon in the top navigation bar) and wait for the shell to start.
+3. Get the code and run the deploy script:
+   ```bash
+   git clone https://github.com/ASUCICREPO/Prosper-Global.git
+   cd Prosper-Global
+   chmod +x deploy.sh
+   ./deploy.sh
+   ```
+4. Answer the prompts:
+   - **First user's email**: receives an invitation with a temporary password (press Enter to skip).
+   - **Turn on the Whisper backup? (y/N)**: `N` unless you have the GPU quota.
+   - **Deploy ACoRN with these settings? (y/N)**: `y`.
+5. Wait for the build to finish (about 15-25 minutes on a first deploy; longer with Whisper, which copies a 3 GB model). The build log is shown as it runs.
+6. Note the **Website** address printed at the end, and check the first user's inbox for the invitation.
+
+### Option B: Deploy from a Local Terminal
+
+1. Check that the AWS CLI is signed in to the right account and region:
+   ```bash
+   aws sts get-caller-identity
+   aws configure get region
+   ```
+2. Get the code and run the script:
+   ```bash
+   git clone https://github.com/ASUCICREPO/Prosper-Global.git
+   cd Prosper-Global
+   ./deploy.sh
+   ```
+   To deploy to a specific region: `AWS_REGION=us-east-1 ./deploy.sh`.
+3. Answer the same prompts as in Option A.
+
+> **Note**: `deploy.sh` deploys the **last commit** of your checkout. If you have uncommitted changes it says so; commit them first if you want them deployed.
+
+### What deploy.sh Does
+
+1. **Bootstraps CDK** in the account and region if needed: it creates the `CDKToolkit` CloudFormation stack from `backend/scripts/cdk-bootstrap-template.yaml` (the standard CDK bootstrap template, version 32).
+2. **Packages the code** (`git archive` of the last commit) and uploads it to a private, HTTPS-only bucket `acorn-deploy-source-<account>-<region>`. Packages expire after 30 days.
+3. **Creates or updates the `acorn-codebuild-role`** with a least-privilege policy. The role can only assume the CDK bootstrap roles (`cdk-*`), read stack outputs, publish the website, copy the Whisper model, read its own source package and write its own logs; CloudFormation does the deployment through the bootstrap roles.
+4. **Creates or updates the `acorn-deployment` CodeBuild project** and starts a build that follows `buildspec.yml`:
+   - installs dependencies and runs the backend tests (CDK and Python)
+   - deploys `AcornCoreStack`, `AcornHostingStack` and `AcornApiStack`, passing the website's CloudFront address so the API accepts requests from it (on a first deploy, Core and Hosting go first to create that address)
+   - builds the website and publishes it to S3 + CloudFront (`backend/scripts/deploy-frontend.sh`)
+   - if the Whisper backup is on: copies the model into the data bucket (once) and deploys `AcornWhisperStack`. If this fails (usually the GPU quota), the build warns and the rest of ACoRN still works.
+5. **Invites the first user** (Cognito emails a temporary password, valid 7 days) and prints the website address.
 
 | Stack | Contents | Depends on |
 |-------|----------|-----------|
@@ -148,205 +108,170 @@ There are two ways to deploy. Both end with the same stacks.
 | `AcornApiStack` | Lambdas, Step Functions, API Gateway | Core, Hosting |
 | `AcornWhisperStack` | Optional SageMaker Whisper endpoint | Core |
 
-### Backend Deployment
+### Redeploying and Changing Settings
 
-#### Option A: Manual CDK deploy (recommended; S3 + CloudFront site)
-
-1. **Navigate to the backend directory**
-   ```bash
-   cd backend
-   ```
-
-2. **Run the tests** (optional)
-   ```bash
-   npm run build
-   npx jest
-   python -m pytest
-   ```
-   `npx jest` runs the 18 CDK tests; `python -m pytest` runs the 169 Python tests.
-
-3. **Synthesize the CloudFormation template** (optional, for review)
-   ```bash
-   npx cdk synth
-   ```
-
-4. **Deploy the three stacks**
-   ```bash
-   npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack
-   ```
-   Review the IAM changes and type `y` when prompted. Deploying `AcornApiStack` alone also deploys the stacks it depends on.
-
-5. **Note the outputs**
-
-   | Stack | Output | Used for |
-   |-------|--------|----------|
-   | `AcornApiStack` | `ApiUrl` | `NEXT_PUBLIC_API_URL` |
-   | `AcornApiStack` | `StateMachineArn` | Inspecting executions |
-   | `AcornCoreStack` | `UserPoolId`, `UserPoolClientId`, `IdentityPoolId` | Sign-in; creating users |
-   | `AcornCoreStack` | `DataBucketName` | Whisper model upload; data |
-   | `AcornHostingStack` | `SiteUrl`, `SiteBucketName`, `SiteDistributionId` | The website |
-
-   > **Important**: `deploy-frontend.sh` reads these outputs itself.
-
-#### Option B: `deploy.sh` (remote build in CodeBuild)
-
-`./deploy.sh` needs only the AWS CLI locally. It:
-
-1. Creates an AWS CodeConnections connection named `acorn-github`. The first run stops and asks you to authorize the connection once in the AWS console, then you run it again.
-2. Checks that CDK is bootstrapped (and prints the command if not), then creates the `acorn-codebuild-role` IAM role with a least-privilege policy and the `acorn-deployment` CodeBuild project, using the repository's `origin` remote and your current branch (override with `--branch=<name>`).
-3. Starts a build that follows `buildspec.yml` and streams the log: build and test the backend, deploy `AcornCoreStack`, `AcornHostingStack` and `AcornApiStack` with the CloudFront `siteUrl`, deploy `AcornWhisperStack` only if its model is already in the data bucket, then build the website and publish it to S3 + CloudFront (`deploy-frontend.sh`).
-
-Later runs of `./deploy.sh` redeploy; use `./deploy.sh --reconfigure` to update the CodeBuild project and its role (this also replaces `AdministratorAccess` on a role created by an older version of the script).
-
-Things to know about this option:
-- It prints the website address (the CloudFront `SiteUrl`) at the end. You still create the first user yourself (see [Frontend Deployment](#frontend-deployment), step 3).
-- The CodeBuild role can only assume the CDK bootstrap roles (`cdk-*`), read the stack outputs, publish the website, check for the Whisper model, use the GitHub connection and write its own logs. CloudFormation does the deployment through the bootstrap roles.
-- Without the Whisper model the build skips `AcornWhisperStack` and says so. The app still works: a recording Amazon Transcribe can't read reliably stops with a reason. To add the backup later, upload the model (next section) and run `./deploy.sh` again.
-- The build reads the CloudFront site URL from `AcornHostingStack` and passes it as `siteUrl`, so the website keeps access to the API after every redeploy.
-
-#### Optional: the Whisper backup engine
-
-The pipeline works without it: a recording that Amazon Transcribe cannot read reliably simply stops with a reason. To enable the backup:
-
-1. Deploy `AcornCoreStack` first (Option A, step 4), because the model goes into its data bucket.
-2. Copy the model into the bucket once. The script downloads about 3 GB (`Systran/faster-whisper-large-v3`, pinned revision) and needs Python and AWS credentials:
-   ```bash
-   bash backend/scripts/upload-whisper-model.sh
-   ```
-   It writes to `s3://<data-bucket>/models/whisper-large-v3/`. The endpoint has no internet access, so the model must be there before the stack is created.
-3. Deploy the stack:
-   ```bash
-   cd backend
-   npx cdk deploy AcornWhisperStack
-   ```
-   The endpoint (`acorn-whisper`) uses an `ml.g4dn.xlarge` GPU instance and needs the quota above. It starts with one instance, then scales to zero when idle and starts again on demand. The first recording after an idle period waits about 10 minutes.
-
-### Frontend Deployment
-
-1. **Build and publish the site** (needs the three stacks deployed, AWS credentials, and Node.js):
-   ```bash
-   bash backend/scripts/deploy-frontend.sh
-   ```
-   The script reads the stack outputs, writes `frontend/.env.production.local`, runs `npx next build` (a static export to `frontend/out`), syncs the files to the site bucket (hashed assets cached for a year, HTML revalidated), and invalidates the CloudFront cache. It prints the site URL. It uses `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`.
-
-2. **Allow the site in CORS (first deploy only).** The site URL must be in the allow-list that the API and the S3 bucket use:
-   ```bash
-   cd backend
-   npx cdk deploy AcornCoreStack AcornApiStack --exclusively -c siteUrl=<your-site-url>
-   ```
-   Pass the same `-c siteUrl=<your-site-url>` on every later deploy of these two stacks, or the allow-list goes back to `localhost` only.
-
-3. **Create the first user.** There is no sign-up page. In the Cognito console, open the user pool (`UserPoolId` output) and create a user with the person's email address. Cognito emails a temporary password that is valid for 7 days; the user chooses a new password on first sign-in.
+- **Redeploy** (after pulling new code): run `./deploy.sh` again. It reuses the saved settings and asks no questions.
+- **Change settings** (for example turn on Whisper, or invite a different first user): `./deploy.sh --reconfigure`.
+- Each run uploads a fresh package and runs a new build; nothing is deleted.
 
 ---
 
 ## Post-Deployment Verification
 
-### Verify Backend Deployment
+### Verify the Deployment
 
-1. **Check CloudFormation stack status**
-   ```bash
-   aws cloudformation describe-stacks --stack-name AcornApiStack --region <region> --query "Stacks[0].StackStatus" --output text
-   ```
-   Expected status: `CREATE_COMPLETE` or `UPDATE_COMPLETE`. Repeat for `AcornCoreStack` and `AcornHostingStack`.
+1. The script ends with `ACoRN is deployed.` and prints the **Website** address. If it ends with an error, it prints a link to the CodeBuild log.
+2. Optionally, in the CloudFormation console, `AcornCoreStack`, `AcornHostingStack` and `AcornApiStack` show `CREATE_COMPLETE` (or `UPDATE_COMPLETE` on a redeploy).
 
-2. **Read the stack outputs**
-   ```bash
-   aws cloudformation describe-stacks --stack-name AcornApiStack --region <region> --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text
-   ```
-   Every API route needs a Cognito token, so a plain request without one is rejected. That is the expected result.
+### Test the Application
 
-### Verify Frontend Deployment
-
-1. **Access the application**
-
-   Navigate to the `SiteUrl` output of `AcornHostingStack` (the CloudFront address).
-
-2. **Test basic functionality**
-   - [ ] The sign-in page appears and a user you created can sign in and set a new password
-   - [ ] The Programs page loads (empty on a new deployment)
-   - [ ] Uploading a short audio file starts processing, and its status moves through Transcribe, Translate, Anonymize and Report
-   - [ ] The anonymized transcript opens, and a summary report version appears when the upload has finished
-   - [ ] If you deployed Whisper: the endpoint `acorn-whisper` is `InService` in the SageMaker console
+- [ ] Open the website address. The sign-in page appears.
+- [ ] The first user signs in with the emailed temporary password and chooses a new one.
+- [ ] The Programs page loads (empty on a new deployment).
+- [ ] Uploading a short audio file starts processing, and its status moves through Transcribe, Translate, Anonymize and Report.
+- [ ] The anonymized transcript opens, and a summary report version appears when the upload has finished.
+- [ ] If Whisper is on: the endpoint `acorn-whisper` is listed in the SageMaker console (it scales to zero instances when idle).
 
 ---
 
-## Troubleshooting
+## Adding Users
 
-### Common Issues
+There is no sign-up page. To add a person:
 
-#### Issue: Access denied or model errors from Bedrock
-**Symptoms**: Translation (fallback), redaction, extraction or reports fail; recordings show `failed`; the Lambda logs show an access error from Bedrock.
-
-**Solution**:
-- Enable access to Claude Sonnet 4.6 in the Bedrock console for your account and region.
-- Deploy in a US region, or change the model in `backend/lib/api-stack.ts` (see the [Modification Guide](./modificationGuide.md)).
-
-#### Issue: `AcornWhisperStack` fails to deploy or the endpoint never starts
-**Symptoms**: The stack fails creating the endpoint, or stays in progress.
-
-**Solution**:
-- Check that `bash backend/scripts/upload-whisper-model.sh` completed and `models/whisper-large-v3/` exists in the data bucket.
-- Check the SageMaker quota for `ml.g4dn.xlarge` endpoint instances.
-- You can skip this stack; the rest of the system works without it.
-
-#### Issue: The site loads but every request shows a CORS or network error
-**Symptoms**: The browser console shows CORS errors; sign-in works.
-
-**Solution**:
-Redeploy Core and Api with the site URL in the allow-list, and keep passing it:
-```bash
-cd backend
-npx cdk deploy AcornCoreStack AcornApiStack --exclusively -c siteUrl=<your-site-url>
-```
-
-#### Issue: A recording stays "Uploaded" and processing never starts
-**Symptoms**: The recording page offers "Start processing".
-
-**Solution**:
-Press the button. The start request is idempotent, so pressing it twice is safe.
-
-#### Issue: A report stays "Writing" for a long time
-**Symptoms**: A version has status `generating`.
-
-**Solution**:
-After 20 minutes the site shows it as failed. Open it and choose "Try again"; the retry rebuilds the same version.
-
-#### Issue: CDK Bootstrap Error
-**Symptoms**: Error message about CDK not being bootstrapped
-
-**Solution**:
-```bash
-cdk bootstrap aws://<your-account-id>/<region>
-```
-
-#### Issue: Permission Denied
-**Symptoms**: Access denied errors during deployment
-
-**Solution**:
-- Verify your AWS credentials are configured correctly
-- Ensure your IAM user/role has the required permissions
-- Check if you're deploying to the correct region
+1. Open the **Cognito** console → **User pools** → the pool printed by `deploy.sh` (also the `UserPoolId` output of `AcornCoreStack`).
+2. **Create user** → enter their email address → **Send an email invitation**.
+3. They receive a temporary password valid for 7 days and choose a new password on first sign-in.
 
 ---
 
-## Cleanup
+## Teardown
 
-To remove the deployed stacks:
+`destroy.sh` runs locally (or in CloudShell) and deletes the CloudFormation stacks directly. It has two modes.
+
+### Safe mode (default): remove stacks, keep data
 
 ```bash
 ./destroy.sh
 ```
 
-`destroy.sh` deletes `AcornWhisperStack` (if deployed), `AcornApiStack`, `AcornHostingStack` and `AcornCoreStack`, then the CodeBuild project and the `acorn-codebuild-role` role. By default (safe mode) the data-bearing resources are retained: the data bucket, the DynamoDB tables, the KMS key and the Cognito user pool. `./destroy.sh --full` also deletes buckets and tables whose names start with `acorn`, Cognito user pools with `acorn` in the name and matching log groups, after you type `delete everything`.
+Type `destroy` to confirm. It deletes `AcornWhisperStack` (if deployed), `AcornApiStack`, `AcornHostingStack` and `AcornCoreStack`, the `acorn-deployment` CodeBuild project, the deployment source bucket and the `acorn-codebuild-role` role. **Data-bearing resources are retained**: the data bucket, the DynamoDB tables, the KMS key and the Cognito user pool.
 
-> **Warning**: `--full` permanently deletes interview data, reports and user accounts. Back up anything you need first. Check the account and region it prints.
+> **Note:** the retained resources have fixed names that conflict with a fresh deployment. To redeploy from scratch, use full cleanup or delete them first.
+
+### Full cleanup: remove everything, including data
+
+```bash
+./destroy.sh --full
+```
+
+Type `delete everything` to confirm. It also deletes buckets and tables whose names start with `acorn`, Cognito user pools with `acorn` in the name, and matching log groups.
+
+> **Warning**: `--full` permanently deletes interview data, reports and user accounts. Back up anything you need first, and check the account and region it prints. The `CDKToolkit` bootstrap stack is left in place because other CDK applications in the account may use it.
+
+---
+
+## Troubleshooting
+
+### Issue: `deploy.sh` says the AWS credentials are not configured or expired
+**Solution**: Sign in again (`aws sso login`, or new access keys with `aws configure`) and rerun `./deploy.sh`. In CloudShell this does not happen.
+
+### Issue: The build log stops with "Lost contact with AWS"
+**Symptoms**: Your credentials expired, or CloudShell disconnected, while the build was running.
+
+**Solution**: The build continues in CodeBuild. Open the CodeBuild console → `acorn-deployment` → **Build history** to see its result, or rerun `./deploy.sh` (a new build simply redeploys the same code).
+
+### Issue: CloudShell times out during the deploy
+**Symptoms**: CloudShell disconnects after about 20 minutes without keyboard input.
+
+**Solution**: Same as above: the build continues in CodeBuild. Reopen CloudShell and check the build history.
+
+### Issue: The build fails in the tests
+**Symptoms**: The log shows failing `jest` or `unittest` output before any stack is deployed.
+
+**Solution**: Nothing was changed in the account. Fix the code (or check out a known-good commit) and rerun `./deploy.sh`.
+
+### Issue: Recordings fail with an access error from Bedrock
+**Symptoms**: Translation (fallback), anonymization, needs extraction or reports fail; the recording shows `failed`.
+
+**Solution**: Enable access to Claude Sonnet 4.6 in the Bedrock console for your account and region, and deploy in a US region. To use another model, see the [Modification Guide](./modificationGuide.md).
+
+### Issue: "WARNING: AcornWhisperStack did not deploy"
+**Symptoms**: The build succeeds but warns about Whisper.
+
+**Solution**: Usually the SageMaker quota for `ml.g4dn.xlarge for endpoint usage` is 0. Request an increase in Service Quotas, then run `./deploy.sh` again. ACoRN works without Whisper: a recording Amazon Transcribe can't read reliably stops with a reason.
+
+### Issue: The website loads but requests fail with CORS or network errors
+**Solution**: Run `./deploy.sh` again. The build always reads the website address from `AcornHostingStack` and adds it to the API's allowed origins.
+
+### Issue: The first user did not receive an invitation
+**Solution**: Check spam. Cognito's default email sender is limited to a small number of emails per day; for many users, configure Amazon SES for the user pool. You can always add or re-invite users in the Cognito console (see [Adding Users](#adding-users)).
+
+### Issue: A recording stays "Uploaded" and processing never starts
+**Solution**: Press "Start processing" on the recording page. The request is idempotent, so pressing it twice is safe.
+
+### Issue: A report stays "Writing" for a long time
+**Solution**: After 20 minutes the site shows it as failed. Open it and choose "Try again"; the retry rebuilds the same version.
+
+---
+
+## Developer Reference: Deploying Without deploy.sh
+
+Not needed for a normal deployment. These are the steps the build performs, for developers who want to deploy from their own machine (needs Node.js 22, Python 3, AWS CLI and Bash).
+
+1. **Install and test**
+   ```bash
+   cd backend
+   npm ci
+   npm run build
+   npx jest
+   pip install -r requirements-dev.txt && python -m pytest
+   ```
+2. **Bootstrap CDK** (once per account and region): `npx cdk bootstrap aws://<account-id>/<region>`
+3. **Deploy the stacks.** On a first deploy run `npx cdk deploy AcornCoreStack AcornHostingStack` first to get the `SiteUrl` output, then:
+   ```bash
+   npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack -c siteUrl=<SiteUrl>
+   ```
+   Always pass `-c siteUrl=<SiteUrl>`, or the API stops accepting requests from the website.
+4. **Publish the website**: `bash backend/scripts/deploy-frontend.sh`
+5. **Optional Whisper backup**: `bash backend/scripts/upload-whisper-model.sh`, then `npx cdk deploy AcornWhisperStack --exclusively`.
+
+### Configuration reference
+
+There is no `.env` file for the backend. Configuration comes from CDK context and stack outputs.
+
+| Context key | Used for |
+|-------------|----------|
+| `siteUrl` | The website's CloudFront address, added to the CORS allow-list (comma-separated list allowed). `http://localhost:3000` is always allowed. |
+
+Variables set automatically on the Lambda functions (for reference):
+
+| Variable | Description |
+|----------|-------------|
+| `BUCKET_NAME` | Data bucket |
+| `ASSESSMENTS_TABLE`, `PROGRAMS_TABLE`, `TOKEN_MAP_TABLE` | DynamoDB tables |
+| `KMS_KEY_ARN` | Key encrypting the token-map table |
+| `ALLOWED_ORIGINS` | Comma-separated CORS allow-list |
+| `STATE_MACHINE_ARN` | Pipeline state machine (upload-validator only) |
+| `CLAUDE_MODEL_ID` | Bedrock model (translator, redactor, extractor, report-generator) |
+| `WHISPER_ENDPOINT`, `WHISPER_PREFIX` | Whisper endpoint name (`acorn-whisper`) and S3 prefix (`work/whisper`), for transcribe-handler |
+
+Frontend variables: `deploy-frontend.sh` writes `frontend/.env.production.local` from the stack outputs. For local development copy `frontend/.env.local.example` to `frontend/.env.local` and fill in:
+
+| Variable | Stack output |
+|----------|--------------|
+| `NEXT_PUBLIC_API_URL` | `AcornApiStack` `ApiUrl` |
+| `NEXT_PUBLIC_AWS_REGION` | (deployment region) |
+| `NEXT_PUBLIC_USER_POOL_ID` | `AcornCoreStack` `UserPoolId` |
+| `NEXT_PUBLIC_USER_POOL_CLIENT_ID` | `AcornCoreStack` `UserPoolClientId` |
+| `NEXT_PUBLIC_IDENTITY_POOL_ID` | `AcornCoreStack` `IdentityPoolId` |
+
+> **Important**: these files are git-ignored. Never commit real account, pool or API identifiers.
 
 ---
 
 ## Next Steps
 
-After successful deployment:
+After a successful deployment:
 1. Review the [User Guide](./userGuide.md) to learn how to use the application
 2. Check the [API Documentation](./APIDoc.md) for integration details
 3. See the [Modification Guide](./modificationGuide.md) for customization options
