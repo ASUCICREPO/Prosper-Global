@@ -16,13 +16,7 @@ s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
 
 # Languages passed to Transcribe explicitly; anything else uses auto-detection.
-LANGUAGE_MAP = {
-    'fr-FR': 'fr-FR',
-    'es-US': 'es-US',
-    'sw-KE': 'sw-KE',
-    'ar-AE': 'ar-AE',
-    'my-MM': 'my-MM',
-}
+SUPPORTED_LANGUAGES = frozenset({'fr-FR', 'es-US', 'sw-KE', 'ar-AE', 'my-MM'})
 
 
 def lambda_handler(event, context):
@@ -49,9 +43,8 @@ def lambda_handler(event, context):
             'OutputKey': f'work/{assessment_id}/transcript.json',
             'Settings': {'ShowSpeakerLabels': True, 'MaxSpeakerLabels': 10},
         }
-        mapped_language = LANGUAGE_MAP.get(language)
-        if mapped_language:
-            job_params['LanguageCode'] = mapped_language
+        if language in SUPPORTED_LANGUAGES:
+            job_params['LanguageCode'] = language
         else:
             job_params['IdentifyLanguage'] = True
 
@@ -73,7 +66,7 @@ def lambda_handler(event, context):
                 raise ValueError('Existing transcription job references different media') from exc
 
         log_info('Transcription job started', assessmentId=assessment_id, jobName=job_name,
-                 language=mapped_language or 'auto-detect')
+                 language=job_params.get('LanguageCode', 'auto-detect'))
         set_assessment_status(table, assessment_id, 'transcribing')
 
         return {

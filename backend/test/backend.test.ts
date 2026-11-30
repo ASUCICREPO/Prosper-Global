@@ -7,7 +7,7 @@ import { AcornApiStack } from '../lib/api-stack.js';
 describe('ACoRN Backend Stacks', () => {
   const app = new cdk.App();
 
-  const env = { account: '531444096277', region: 'us-east-1' };
+  const env = { account: '123456789012', region: 'us-east-1' };
   const allowedOrigins = ['http://localhost:3000'];
 
   const coreStack = new AcornCoreStack(app, 'TestCoreStack', {

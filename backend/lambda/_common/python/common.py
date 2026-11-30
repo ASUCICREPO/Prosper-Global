@@ -19,12 +19,18 @@ import os
 import re
 from datetime import datetime, timezone
 
+from botocore.config import Config
+
 _ALLOWED_ORIGINS = [
     o.strip() for o in os.environ.get('ALLOWED_ORIGINS', 'http://localhost:3000').split(',') if o.strip()
 ]
 
 ALLOWED_HEADERS = 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token'
 DEFAULT_ALLOWED_METHODS = 'OPTIONS,POST,GET'
+
+# Bedrock client settings: long replies need more than the default 60 s read timeout, and
+# adaptive retries absorb throttling when calls run in parallel.
+BEDROCK_CONFIG = Config(retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10)
 
 # Default Claude model (cross-region inference profile); overridden per function via env.
 DEFAULT_CLAUDE_MODEL_ID = 'us.anthropic.claude-sonnet-4-6'

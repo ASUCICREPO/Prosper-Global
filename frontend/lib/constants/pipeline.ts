@@ -18,11 +18,10 @@ export function languageLabel(code?: string): string {
 }
 
 /** Backend stage names for a recording, in pipeline order. */
-export const PIPELINE_STAGES = ['Upload', 'Transcribe', 'Translate', 'Redact', 'Extract', 'Report'] as const;
-export type PipelineStageName = (typeof PIPELINE_STAGES)[number];
+type PipelineStageName = 'Upload' | 'Transcribe' | 'Translate' | 'Redact' | 'Extract' | 'Report';
 
 /** Plain-language copy for each stage. */
-export const STAGE_COPY: Record<PipelineStageName, { title: string; short: string; running: string; done: string }> = {
+const STAGE_COPY: Record<PipelineStageName, { title: string; short: string; running: string; done: string }> = {
   Upload: { title: 'Audio received', short: 'Receiving audio', running: 'Receiving audio…', done: 'Audio uploaded securely' },
   Transcribe: { title: 'Transcribe', short: 'Transcribing', running: 'Converting speech to text…', done: 'Speech converted to text' },
   Translate: { title: 'Translate', short: 'Translating', running: 'Translating to English…', done: 'Translated to English' },
@@ -51,7 +50,7 @@ export function stageCopy(name?: string) {
 }
 
 /** Recording statuses after which nothing changes any more. */
-export const TERMINAL_STATUSES = ['reported', 'complete', 'failed'] as const;
+const TERMINAL_STATUSES = ['reported', 'complete', 'failed'] as const;
 
 export function isTerminal(status?: string): boolean {
   return !!status && (TERMINAL_STATUSES as readonly string[]).includes(status);

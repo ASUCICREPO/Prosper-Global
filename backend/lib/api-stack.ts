@@ -61,7 +61,7 @@ export class AcornApiStack extends Stack {
     };
 
     // Decision: Shared common module as a Lambda layer | logging, CORS responses, assessmentId
-    //   parsing, S3/DynamoDB and Bedrock helpers were copy-pasted across all 10 handlers. Plain
+    //   parsing, S3/DynamoDB and Bedrock helpers are shared by every handler. Plain
     //   LayerVersion from our own source (pure Python, no pip/Docker); the asset's `python/`
     //   root makes it importable as `from common import ...`.
     const commonLayer = new lambda.LayerVersion(this, 'CommonLayer', {
@@ -418,7 +418,6 @@ export class AcornApiStack extends Stack {
     // Step Functions Pipeline
     // =========================================================================
     const pipeline = new PipelineConstruct(this, 'Pipeline', {
-      uploadValidatorFn,
       transcribeStarterFn,
       transcribeHandlerFn,
       translatorFn,
@@ -632,7 +631,7 @@ export class AcornApiStack extends Stack {
       `/${this.stackName}/Pipeline/AcornPipeline/Role/DefaultPolicy/Resource`,
       [{
         id: 'AwsSolutions-IAM5',
-        reason: 'Step Functions default policy grants Lambda invoke on the 9 pipeline functions — CDK-generated, scoped to specific function ARNs',
+        reason: 'Step Functions default policy grants Lambda invoke on the pipeline functions — CDK-generated, scoped to specific function ARNs',
       }],
     );
   }

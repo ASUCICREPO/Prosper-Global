@@ -318,7 +318,7 @@ class AsyncGenerationTests(unittest.TestCase):
         programs.update_item.return_value = {'Attributes': {'reportVersion#f:x': 1}}
         with patch.object(self.rg, 'query_program_recordings', return_value=[self.recording]), \
              patch.object(self.rg, 'scope_key', return_value='f:x'):
-            view = self.rg.generate_report('p', focus='water access', generated_by='Ankitha')
+            view = self.rg.generate_report('p', focus='water access', generated_by='Test User')
         item = programs.put_item.call_args.kwargs['Item']
         self.assertEqual((item['status'], item['focus'], item['recordingIds'], item['scope']),
                          ('generating', 'water access', ['r1'], 'filtered'))
@@ -414,7 +414,7 @@ class AsyncGenerationTests(unittest.TestCase):
         programs = self.tables['programs']
         programs.update_item.return_value = {'Attributes': {'reportId': 'rep', 'programId': 'p', 'version': 4,
                                                             'status': 'generating', 'retryCount': 1}}
-        view = self.rg.retry_report('p', 'rep', 'Ankitha')
+        view = self.rg.retry_report('p', 'rep', 'Test User')
         update = programs.update_item.call_args.kwargs
         self.assertIn('#s = :failed', update['ConditionExpression'])
         self.assertEqual((view['version'], view['status']), (4, 'generating'))  # same version number

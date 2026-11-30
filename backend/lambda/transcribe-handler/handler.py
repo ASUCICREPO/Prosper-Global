@@ -1,8 +1,8 @@
 """Transcribe Handler Lambda — checks a transcription and stores the processed transcript.
 
 Amazon Transcribe does every recording. Whisper (whisper.py) is only a backup: when Transcribe's
-confidence is very low (quality.py) or it fails and there is no transcript at all. If that is unavailable or unreliable too, the
-recording stops with a reason: it never reaches the notes or a report.
+confidence is very low (quality.py), or it fails and there is no transcript at all. If Whisper is
+unavailable or unreliable too, the recording stops with a reason: it never reaches the notes or a report.
 
 Step Functions waits between polls (WaitForTranscription); this Lambda never sleeps.
 """
@@ -25,7 +25,7 @@ s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
 sagemaker_client = boto3.client('sagemaker-runtime')
 
-WHISPER_DEADLINE_S = 90 * 60  # a cold GPU takes ~10 minutes; the pipeline itself stops after 2 hours
+WHISPER_DEADLINE_S = 90 * 60  # a cold GPU takes ~10 minutes; the pipeline itself stops after 4 hours
 
 
 class UnreliableTranscriptError(Exception):
