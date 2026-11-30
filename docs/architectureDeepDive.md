@@ -33,7 +33,7 @@ The Step Functions state machine (4-hour limit) runs these steps for each record
 
 ### 4. Translation, Anonymization and Needs Extraction
 1. `translator` converts the transcript to English with Amazon Translate (French, Spanish, Swahili, Arabic). Languages Translate is not used for (for example Burmese) go to Claude, and Claude is also the fallback if Translate fails. English transcripts are copied unchanged.
-2. `redactor` first reads the **original-language** transcript to detect where the interview took place (`location.py`). A location is kept only if Claude quotes words from the transcript that contain the place name; it is saved as "Town, Region, Country". The redactor then removes personal details with four methods whose results are merged: regular expressions, Comprehend PII detection, Comprehend entity detection, and Claude (indirect identifiers such as a job title that singles out one person). Claude says *what* to redact and quotes the text; code finds *where*, so tokens never replace the wrong words. Each removed span becomes a token such as `[PII-PERSON-3]`. The original text of every token is stored in the PII token-map table (KMS encrypted). The redacted English text is written to `clean/<id>/redacted.txt`. If a check could not run (for example Comprehend failed), part of the text could not be checked by Claude, or a span has low confidence, the transcript is flagged: a copy is also written under `review-flagged/` and the event is logged. A flagged transcript still continues through the pipeline.
+2. `redactor` first reads the **original-language** transcript to detect where the interview took place (`location.py`). A location is kept only if Claude quotes words from the transcript that contain the place name; it is saved as "Town, Region, Country". The redactor then removes personal details with four methods whose results are merged: regular expressions, Comprehend PII detection, Comprehend entity detection, and Claude (indirect identifiers such as a job title that singles out one person). Claude says *what* to redact and quotes the text with its line; code finds *where*, so tokens never replace the wrong words. If the words are not on that line, code searches the rest of that part of the transcript (the approach used in the Tucson PD project). Each removed span becomes a token such as `[PII-PERSON-3]`. The original text of every token is stored in the PII token-map table (KMS encrypted). The redacted English text is written to `clean/<id>/redacted.txt`. If a check could not run (for example Comprehend failed), the other checks still run and the recording continues; the check's name is saved on the recording (`redactionChecksFailed`). Anything Claude named that cannot be found in the text is skipped, not guessed at, and counted (`redactionSkipped`).
 3. `extractor` reads only the redacted text. Claude lists the needs of each ~10-minute segment (up to four requests in parallel), then merges duplicates, and one request over the whole transcript produces the summary, demographics, urgent issues, recommendations and key quotes. Quotes that are not word for word in the transcript are blanked. `figures.py` then checks every sentence containing a number against the passages where that number is spoken and corrects misread units. The result is saved as `work/<id>/extracted.json` and the recording status becomes `extracted`.
 
 ### 5. Response Generation
@@ -56,7 +56,7 @@ The last pipeline step, `notifier`, is a placeholder: no email is sent.
 | `transcribe-starter` | `raw/` | Transcribe job output `work/<id>/transcript.json` | `transcribing` |
 | `transcribe-handler` | `work/<id>/transcript.json`, Whisper output | `work/<id>/processed-transcript.txt`, `work/whisper/input/`, engine and confidence | `transcribed` |
 | `translator` | `work/<id>/processed-transcript.txt` | `work/<id>/translated.txt` | `translated` |
-| `redactor` | `work/<id>/translated.txt`, `work/<id>/processed-transcript.txt` | `clean/<id>/redacted.txt`, `review-flagged/<id>/redacted.txt` (when flagged), token map, detected location, redaction counts | `redacted` |
+| `redactor` | `work/<id>/translated.txt`, `work/<id>/processed-transcript.txt` | `clean/<id>/redacted.txt`, token map, detected location, redaction counts | `redacted` |
 | `extractor` | `clean/<id>/redacted.txt` | `work/<id>/extracted.json` | `extracted` |
 | `report-generator` | `clean/<id>/redacted.txt`, `work/<id>/extracted.json` | `reports/<programId>/<reportId>.html`, report and batch items | `reported` |
 | `notifier` | pipeline output | nothing (placeholder) | unchanged |
@@ -125,7 +125,6 @@ A failure in any step (after three retries with backoff) marks the recording `fa
     | `raw/` | Original audio | 90 days |
     | `work/` | Transcribe output, processed transcript, translation, `extracted.json`, Whisper input and output | 90 days |
     | `clean/` | Redacted English transcripts | kept |
-    | `review-flagged/` | Copies of redacted transcripts the redactor flagged | kept |
     | `reports/` | Report HTML, one object per version | kept |
     | `models/` | Whisper model files (uploaded once by script) | kept |
 
@@ -197,7 +196,7 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
   | `transcribe-starter` | read `raw/*`, read and write `work/*` |
   | `transcribe-handler` | read and write `raw/*`, `work/*` |
   | `translator` | read and write `work/*` |
-  | `redactor` | read and write `work/*`, `clean/*`, `review-flagged/*`; token-map table and KMS key |
+  | `redactor` | read and write `work/*`, `clean/*`; token-map table and KMS key |
   | `extractor` | read `clean/*`, write `work/*` |
   | `report-generator` | read `clean/*/redacted.txt` and `work/*`, read and write `reports/*` |
   | `program-manager` | read `clean/*` and `work/*/extracted.json` only |
@@ -206,7 +205,7 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
   Only the redactor can reach the original text of the PII token map, and no function reads it back today. The extractor, report generator and program manager read the anonymized text; the report generator and program manager also read `work/*/extracted.json`, which is derived from redacted text.
 - **Data Encryption**: all traffic uses TLS (the data bucket enforces SSL). The data bucket uses S3-managed encryption (SSE-S3); the PII token-map table uses a customer-managed KMS key with rotation; other tables use the default DynamoDB encryption. Report HTML escapes every piece of model output, and the web app shows reports in a sandboxed iframe (`sandbox="allow-same-origin"`, scripts disabled).
 - **Network Security**: Lambda, API Gateway and S3 are AWS-managed endpoints, with no VPC. Public access to every bucket is blocked; the site bucket is reachable only through CloudFront. The Whisper container runs with network isolation, so interview audio cannot leave it, and loads its model from our own bucket. A WAF is not attached (suppressed in cdk-nag with a reason). CloudTrail is not configured by the CDK.
-- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts, flagged copies and reports are kept until deleted. The token map has no expiry.
+- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts and reports are kept until deleted. The token map has no expiry.
 - **Prompt injection**: interview text and the focus request are passed as tagged data. The focus request is first reduced to a classification and short topic names by code, quotes and citations are verified by code, and recording IDs are stripped from printed text.
 - **Known gaps**: MFA is not enabled (accepted for the MVP, noted in code). The report page loads fonts from Google Fonts when opened. The identity-pool role still allows `s3:PutObject` to `raw/*`, although the web app uploads with presigned URLs.
 
@@ -231,7 +230,6 @@ How long inputs are bounded: Claude reads transcripts in pieces (6,000 character
 - Every signed-in user can see every program. MFA is not enabled.
 - `notifier` (SES email) and `evaluator` (WER and PII-recall harness) are placeholders.
 - Reports cover one program at a time.
-- A transcript flagged for review is not blocked and there is no review screen yet.
 - Whisper has a long cold start, and its speaker labels depend on the Transcribe result.
 - There is no way to delete a recording or program from the app.
 - The web app has no automated tests; the backend has Python tests and CDK tests.
@@ -324,7 +322,7 @@ Whisper is needed rarely, so an asynchronous endpoint that scales to zero fits. 
 Models cannot count characters. When Claude returned start and end positions, tokens replaced ordinary words and sometimes left the real identifier in place.
 
 **Decision**:
-Four detection methods are combined (rules, Comprehend PII, Comprehend entities, Claude). Claude returns the exact text and the line it is on; code locates the words. Tokens always replace whole words, never a speaker label. A name found anywhere is redacted everywhere. Text that cannot be located is not guessed at: the transcript is flagged for review.
+Four detection methods are combined (rules, Comprehend PII, Comprehend entities, Claude). Claude returns the exact text and the line it is on; code locates the words. Tokens always replace whole words, never a speaker label. A name found anywhere is redacted everywhere. If the line is wrong, code searches the rest of that part of the transcript; text that still cannot be found is skipped and counted, never guessed at (as in Tucson PD).
 
 **Alternatives Considered**:
 1. **Claude returns positions**: unreliable.
@@ -335,7 +333,7 @@ A union of methods with deterministic placement gives the best recall and keeps 
 
 **Consequences**:
 - **Positive**: precise tokens, a record of what each check found.
-- **Negative**: flagged transcripts still continue and there is no review screen; recall has not been measured because the evaluator is a placeholder.
+- **Negative**: there is no human review step, so anything all four checks miss reaches the report; recall has not been measured because the evaluator is a placeholder.
 
 ---
 

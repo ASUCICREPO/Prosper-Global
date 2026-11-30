@@ -16,8 +16,6 @@ without them. The order is a rough suggestion; the client's own priorities shoul
 
 ## Medium priority
 
-- **[Redaction Review](./redaction-review-queue.md)** — Let a reviewer check transcripts flagged as
-  possibly still identifying someone before they reach a report.
 - **[Email When a Report Is Ready](./email-notifications.md)** — Notify the team when a new report
   version is ready or a recording fails.
 - **[More Interview Languages](./more-languages.md)** — Add more languages to the upload form.

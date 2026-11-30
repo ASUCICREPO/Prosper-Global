@@ -272,7 +272,7 @@ export class AcornApiStack extends Stack {
     }));
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject'],
-      resources: [`${bucketArn}/work/*`, `${bucketArn}/clean/*`, `${bucketArn}/review-flagged/*`],
+      resources: [`${bucketArn}/work/*`, `${bucketArn}/clean/*`],
     }));
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
@@ -567,7 +567,7 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(redactorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'Comprehend DetectPiiEntities/DetectEntities do not support resource-level permissions; S3 prefix wildcards (work/*, clean/*, review-flagged/*) required for dynamic object keys',
+      reason: 'Comprehend DetectPiiEntities/DetectEntities do not support resource-level permissions; S3 prefix wildcards (work/*, clean/*) required for dynamic object keys',
     }], true);
 
     NagSuppressions.addResourceSuppressions(uploadValidatorFn, [{

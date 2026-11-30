@@ -258,16 +258,17 @@ class OtherFallbackTests(unittest.TestCase):
             if aws_result:
                 self.assertEqual(claude.call_args.args[1], 'Spanish')
 
-    def test_failed_comprehend_flags_the_transcript(self):
+    def test_failed_comprehend_is_recorded_and_redaction_continues(self):
         sys.path.insert(0, str(ROOT / 'lambda' / 'redactor'))
         rd = load('redactor')
         rd.comprehend_client.detect_pii_entities.side_effect = RuntimeError('down')
         rd.comprehend_client.detect_entities.return_value = {'Entities': []}
         with patch.object(rd, 'read_s3_text', return_value='spk_0: We have no water.'), patch.object(rd, 'write_s3_text') as write, \
-             patch.object(rd, '_detect_claude_pii', return_value=([], False)), patch.object(rd.location, 'detect', return_value=''):
+             patch.object(rd, '_detect_claude_pii', return_value=([], 0, 0)), patch.object(rd.location, 'detect', return_value=''):
             result = rd.lambda_handler({'assessmentId': 'id', 'translatedS3Key': 'k'}, None)
-        self.assertTrue(result['flaggedForReview'])
-        self.assertTrue(any('review-flagged/' in str(c) for c in write.call_args_list))
+        self.assertEqual(result['redactionChecksFailed'], ['comprehendPii'])
+        self.assertFalse(any('review-flagged/' in str(c) for c in write.call_args_list))
+        self.assertTrue(any('clean/id/redacted.txt' in str(c) for c in write.call_args_list))
 
 
 if __name__ == '__main__':

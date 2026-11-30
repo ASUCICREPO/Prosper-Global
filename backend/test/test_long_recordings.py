@@ -134,17 +134,17 @@ class RedactorTests(unittest.TestCase):
     def redact(self, text, entities, comprehend=()):
         """Run the Claude + regex detectors (Comprehend spans given directly) and redact."""
         with patch.object(self.rd, 'converse_json', return_value=entities):
-            claude, review = self.rd._detect_claude_pii(text)
+            claude, skipped, _ = self.rd._detect_claude_pii(text)
         spans = self.rd._snap_spans(text, claude + self.rd._detect_regex_pii(text) + list(comprehend))
         redacted, mappings = self.rd._redact_text(text, self.rd._merge_spans(spans + self.rd._repeat_names(text, spans)), 'id')
-        return redacted, mappings, review
+        return redacted, mappings, skipped
 
     def test_wrong_positions_from_claude_no_longer_eat_the_text(self):
         # The reported bug: the model's positions pointed at ordinary words
         text = 'spk_0: Hello, can I ask you a few questions about Sunrise Traders?\nspk_1: Yes.'
-        redacted, _, review = self.redact(text, [{'line': 'L1', 'text': 'Sunrise Traders', 'type': 'business-name', 'start': 18, 'end': 45}])
+        redacted, _, skipped = self.redact(text, [{'line': 'L1', 'text': 'Sunrise Traders', 'type': 'business-name', 'start': 18, 'end': 45}])
         self.assertEqual(redacted, 'spk_0: Hello, can I ask you a few questions about [PII-BUSINESS_NAME-1]?\nspk_1: Yes.')
-        self.assertFalse(review)
+        self.assertEqual(skipped, 0)
 
     def test_whole_words_only(self):
         redacted, _, _ = self.redact('spk_0: Ann annoyed the planner Ann.', [{'line': 'L1', 'text': 'Ann', 'type': 'PERSON'}])
@@ -155,16 +155,23 @@ class RedactorTests(unittest.TestCase):
         for line in ('L1', 'L4', 'L99', None):
             self.assertIn('I am [PII-PERSON-1].', self.redact(text, [{'line': line, 'text': 'Amina  yusuf', 'type': 'PERSON'}])[0])
 
-    def test_text_that_is_not_there_is_flagged_not_guessed(self):
+    def test_text_that_is_not_there_is_skipped_and_counted_not_guessed(self):
         text = 'spk_0: can I ask you a few questions'
-        redacted, _, review = self.redact(text, [{'line': 'L1', 'text': 'Baraka Shop', 'type': 'ORG', 'start': 0, 'end': 20}])
-        self.assertEqual(redacted, text)
-        self.assertTrue(review)
+        redacted, _, skipped = self.redact(text, [{'line': 'L1', 'text': 'Baraka Shop', 'type': 'ORG', 'start': 0, 'end': 20}])
+        self.assertEqual((redacted, skipped), (text, 1))
+
+    def test_wrong_line_id_falls_back_to_the_nearest_ordinary_phrase(self):
+        text = ('spk_0: the wife of the chief came.\n' + 'spk_1: nothing here.\n' * 5
+                + 'spk_1: later the wife of the chief spoke about water.\n')
+        redacted, _, skipped = self.redact(text, [{'line': 'L5', 'text': 'wife of the chief', 'type': 'RELATIONSHIP'}])
+        self.assertEqual(skipped, 0)
+        self.assertIn('later the [PII-RELATIONSHIP-1] spoke', redacted)
+        self.assertTrue(redacted.startswith('spk_0: the wife of the chief came.'))  # only the nearest one
 
     def test_whole_sentences_are_not_redacted(self):
         text = 'spk_0: so before we start I would like to ask you a few questions about your life here today.'
-        redacted, _, review = self.redact(text, [{'line': 'L1', 'text': text[7:], 'type': 'OTHER'}])
-        self.assertEqual((redacted, review), (text, True))
+        redacted, _, skipped = self.redact(text, [{'line': 'L1', 'text': text[7:], 'type': 'OTHER'}])
+        self.assertEqual((redacted, skipped), (text, 1))
 
     def test_other_detectors_are_snapped_to_words_and_off_speaker_labels(self):
         text = 'spk_0: Amina came.\nspk_1: yes'
@@ -187,7 +194,7 @@ class RedactorTests(unittest.TestCase):
             self.assertEqual(self.rd._detect_regex_pii(text), [], text)
         self.assertEqual([s['type'] for s in self.rd._detect_regex_pii('I live at 742 Evergreen Terrace Road now')], ['ADDRESS'])
 
-    def test_long_transcripts_are_checked_in_pieces_and_a_failed_piece_is_flagged(self):
+    def test_long_transcripts_are_checked_in_pieces_and_a_failed_piece_is_counted(self):
         text = ''.join(f'spk_1: this is line number {i} of the talk.\n' for i in range(1000))
         calls = []
 
@@ -198,9 +205,9 @@ class RedactorTests(unittest.TestCase):
             return []
 
         with patch.object(self.rd, 'converse_json', fake):
-            spans, review = self.rd._detect_claude_pii(text)
+            spans, _, failed = self.rd._detect_claude_pii(text)
         self.assertGreater(len(calls), 5)
-        self.assertTrue(review)
+        self.assertEqual(failed, 1)
         self.assertEqual(spans, [])
 
     def test_positions_are_right_in_later_pieces(self):
@@ -211,7 +218,7 @@ class RedactorTests(unittest.TestCase):
             return [{'line': match.group(1), 'text': 'Zeinab Omar', 'type': 'PERSON'}] if match else []
 
         with patch.object(self.rd, 'converse_json', fake):
-            spans, _ = self.rd._detect_claude_pii(text)
+            spans, _, _ = self.rd._detect_claude_pii(text)
         self.assertEqual([text[s['start']:s['end']] for s in spans], ['Zeinab Omar'])
 
 
