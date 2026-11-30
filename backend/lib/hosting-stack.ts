@@ -1,45 +1,25 @@
 import * as cdk from 'aws-cdk-lib';
-import { Aspects, Fn, Stack } from 'aws-cdk-lib';
-import * as amplify from 'aws-cdk-lib/aws-amplify';
+import { Aspects, Stack } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
-import * as iam from 'aws-cdk-lib/aws-iam';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
 
-export interface AcornHostingStackProps extends cdk.StackProps {
-  coreStackName: string;
-}
-
-/** Git branch Amplify builds and serves (context `amplifyBranch`, default main). */
-export function amplifyBranchName(scope: Construct): string {
-  return (scope.node.tryGetContext('amplifyBranch') as string | undefined) || 'main';
-}
-
 /**
- * AcornHostingStack — hosting for the statically exported frontend (next build → out/).
+ * AcornHostingStack — the website: the statically exported frontend (next build → out/) in a
+ * private S3 bucket behind CloudFront (Origin Access Control). Files are uploaded by
+ * scripts/deploy-frontend.sh.
  *
- * 1. S3 + CloudFront site (always): a private bucket behind CloudFront (Origin Access
- *    Control). Files are uploaded by scripts/deploy-frontend.sh.
- * 2. Amplify app (only with context githubRepo): builds from GitHub on every push.
- *
- * Decision: S3 + CloudFront as the test link | Amplify builds fail inside AWS for this
- *   account ("Unable to assume specified IAM Role" with any role, or none); the static
- *   export runs unchanged on either host and in the client's account.
- * Decision: App gated on githubRepo, not githubToken | the GitHub token is a create-only
- *   input — Amplify uses it once to install its GitHub App on the repo and does not store
- *   it. Gating on the token would delete the live app on every token-less redeploy.
- * Decision: NEXT_PUBLIC_API_URL is set by AcornApiStack | this stack deploys before the
- *   API, so ApiStack replaces the app's env vars (with the API URL) and starts the build.
+ * Decision: S3 + CloudFront, not Amplify Hosting | Amplify builds failed in the development
+ *   account ("Unable to assume specified IAM Role"); static files on S3 + CloudFront need no
+ *   build service and work the same in the client's account.
  */
 export class AcornHostingStack extends Stack {
-  constructor(scope: Construct, id: string, props: AcornHostingStackProps) {
+  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
 
     Aspects.of(this).add(new AwsSolutionsChecks({ verbose: true }));
-
-    const { coreStackName } = props;
 
     // =========================================================================
     // S3 + CloudFront static site
@@ -105,87 +85,5 @@ export class AcornHostingStack extends Stack {
       { id: 'AwsSolutions-IAM4', reason: 'CDK-vended custom-resource Lambdas (S3 auto-delete) use AWSLambdaBasicExecutionRole for their own CloudWatch logs only.', appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'] },
       { id: 'AwsSolutions-L1', reason: 'Runtime of the CDK-vended custom-resource provider Lambda is managed by aws-cdk-lib.' },
     ]);
-
-    // =========================================================================
-    // Amplify app (optional — builds from GitHub)
-    // =========================================================================
-    const githubToken = this.node.tryGetContext('githubToken') as string | undefined;
-    const githubRepo = this.node.tryGetContext('githubRepo') as string | undefined;
-    if (!githubRepo) return;
-
-    const [githubOwner, repoName] = githubRepo.split('/');
-    const branchName = amplifyBranchName(this);
-
-    // Amplify service role — regional + global principals are both required for WEB_COMPUTE
-    const amplifyServiceRole = new iam.Role(this, 'AmplifyServiceRole', {
-      assumedBy: new iam.CompositePrincipal(
-        new iam.ServicePrincipal('amplify.amazonaws.com'),
-        new iam.ServicePrincipal(`amplify.${this.region}.amazonaws.com`),
-      ),
-      managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('AdministratorAccess-Amplify')],
-    });
-
-    const amplifyApp = new amplify.CfnApp(this, 'AmplifyApp', {
-      name: 'acorn-frontend',
-      repository: `https://github.com/${githubOwner}/${repoName}`,
-      ...(githubToken ? { accessToken: githubToken } : {}),
-      iamServiceRole: amplifyServiceRole.roleArn,
-      platform: 'WEB', // static export — no SSR compute
-      buildSpec: [
-        'version: 1',
-        'applications:',
-        '  - appRoot: frontend',
-        '    frontend:',
-        '      phases:',
-        '        preBuild:',
-        '          commands:',
-        '            - npm ci || npm install',
-        '        build:',
-        '          commands:',
-        // Write Amplify-injected NEXT_PUBLIC_* vars to .env.production so next build inlines them
-        '            - env | grep -e NEXT_PUBLIC_ >> .env.production || true',
-        '            - npm run build',
-        '      artifacts:',
-        '        baseDirectory: out',
-        '        files:',
-        '          - "**/*"',
-        '      cache:',
-        '        paths:',
-        '          - node_modules/**/*',
-        '          - .next/cache/**/*',
-      ].join('\n'),
-      environmentVariables: [
-        { name: 'AMPLIFY_MONOREPO_APP_ROOT', value: 'frontend' },
-        { name: 'NEXT_PUBLIC_AWS_REGION', value: this.region },
-        { name: 'NEXT_PUBLIC_USER_POOL_ID', value: Fn.importValue(`${coreStackName}-UserPoolId`) },
-        { name: 'NEXT_PUBLIC_USER_POOL_CLIENT_ID', value: Fn.importValue(`${coreStackName}-UserPoolClientId`) },
-        { name: 'NEXT_PUBLIC_IDENTITY_POOL_ID', value: Fn.importValue(`${coreStackName}-IdentityPoolId`) },
-      ],
-    });
-
-    new amplify.CfnBranch(this, 'AmplifyMainBranch', {
-      appId: amplifyApp.attrAppId,
-      branchName,
-      enableAutoBuild: true,
-      stage: 'PRODUCTION',
-      environmentVariables: [{ name: 'AMPLIFY_MONOREPO_APP_ROOT', value: 'frontend' }],
-    });
-
-    // Amplify subdomains are the branch name lower-cased with non-alphanumerics replaced by '-'
-    const branchSlug = branchName.toLowerCase().replace(/[^a-z0-9]/g, '-');
-    new cdk.CfnOutput(this, 'AmplifyAppId', {
-      value: amplifyApp.attrAppId,
-      exportName: `${this.stackName}-AmplifyAppId`,
-    });
-    new cdk.CfnOutput(this, 'AmplifyAppUrl', {
-      value: `https://${branchSlug}.${amplifyApp.attrAppId}.amplifyapp.com`,
-      exportName: `${this.stackName}-AmplifyAppUrl`,
-    });
-
-    NagSuppressions.addResourceSuppressions(amplifyServiceRole, [{
-      id: 'AwsSolutions-IAM4',
-      reason: 'AdministratorAccess-Amplify is the AWS-recommended managed policy for Amplify service roles — required for SSR compute, build and deploy',
-      appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/AdministratorAccess-Amplify'],
-    }], true);
   }
 }

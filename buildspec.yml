@@ -1,5 +1,8 @@
 version: 0.2
 
+# ACoRN deployment, run by the CodeBuild project that deploy.sh creates.
+# Deploys the CDK stacks, then builds the website and publishes it to S3 + CloudFront.
+
 phases:
   install:
     runtime-versions:
@@ -13,22 +16,8 @@ phases:
   pre_build:
     commands:
       - echo "=== PRE-BUILD ==="
-      - echo "Installing backend dependencies and building TypeScript..."
+      - echo "Installing backend dependencies, building and testing..."
       - cd $CODEBUILD_SRC_DIR/backend && npm ci --loglevel=error && npm run build && npm test -- --runInBand && python -m unittest discover -s test -p "test_*.py"
-      - echo "Retrieving secrets from Secrets Manager..."
-      - |
-        REGION=${AWS_DEFAULT_REGION:-$CDK_DEFAULT_REGION}
-        ACCOUNT_ID=${CDK_DEFAULT_ACCOUNT:-$(aws sts get-caller-identity --query Account --output text)}
-
-        # Retrieve GitHub token (required for Amplify hosting)
-        GITHUB_TOKEN=$(aws secretsmanager get-secret-value \
-          --secret-id acorn/github-token \
-          --query SecretString --output text \
-          --region "$REGION" 2>/dev/null || echo "")
-
-        if [ -z "$GITHUB_TOKEN" ]; then
-          echo "WARNING: acorn/github-token not found. Amplify hosting will be skipped."
-        fi
       - echo "Bootstrapping CDK (idempotent)..."
       - |
         REGION=${AWS_DEFAULT_REGION:-$CDK_DEFAULT_REGION}
@@ -57,119 +46,51 @@ phases:
         cd $CODEBUILD_SRC_DIR/backend
 
         REGION=${AWS_DEFAULT_REGION:-$CDK_DEFAULT_REGION}
-        ACCOUNT_ID=${CDK_DEFAULT_ACCOUNT:-$(aws sts get-caller-identity --query Account --output text)}
+        export AWS_REGION="$REGION"
 
-        # Retrieve GitHub token again (shell variables don't persist between commands)
-        GITHUB_TOKEN=$(aws secretsmanager get-secret-value \
-          --secret-id acorn/github-token \
-          --query SecretString --output text \
-          --region "$REGION" 2>/dev/null || echo "")
-
-        # Build CDK context arguments
-        CONTEXT_ARGS=""
-        if [ -n "$GITHUB_TOKEN" ]; then
-          CONTEXT_ARGS="$CONTEXT_ARGS -c githubToken=$GITHUB_TOKEN"
-        fi
-        if [ -n "${GITHUB_REPO:-}" ]; then
-          CONTEXT_ARGS="$CONTEXT_ARGS -c githubRepo=$GITHUB_REPO"
-        fi
-
-        # Pass Amplify URL as context if HostingStack already exists (redeploy scenario).
-        # On first deploy this will be empty â€” HostingStack creates the app, then ApiStack
-        # picks up the URL on the NEXT deploy. For first deploys, CORS falls back to localhost
-        # only (acceptable since the app isn't reachable yet anyway).
-        AMPLIFY_APP_ID=$(aws cloudformation describe-stacks \
-          --stack-name AcornHostingStack \
-          --region "$REGION" \
-          --query "Stacks[0].Outputs[?OutputKey=='AmplifyAppId'].OutputValue" \
-          --output text 2>/dev/null || echo "")
-        if [ -n "$AMPLIFY_APP_ID" ] && [ "$AMPLIFY_APP_ID" != "None" ]; then
-          # Always allow the main branch URL (production). Also allow the branch
-          # currently being deployed, so branch preview deployments can reach the API.
-          DEPLOY_BRANCH=""
-          if [ -n "${CODEBUILD_WEBHOOK_HEAD_REF:-}" ]; then
-            DEPLOY_BRANCH=$(echo "$CODEBUILD_WEBHOOK_HEAD_REF" | sed 's|^refs/heads/||')
-          elif [ -n "${CODEBUILD_WEBHOOK_TRIGGER:-}" ]; then
-            case "$CODEBUILD_WEBHOOK_TRIGGER" in
-              branch/*) DEPLOY_BRANCH="${CODEBUILD_WEBHOOK_TRIGGER#branch/}" ;;
-            esac
-          elif [ -n "${CODEBUILD_SOURCE_VERSION:-}" ]; then
-            CANDIDATE=$(echo "$CODEBUILD_SOURCE_VERSION" | sed 's|^refs/heads/||')
-            if echo "$CANDIDATE" | grep -qE '^[0-9a-f]{40}$'; then
-              DEPLOY_BRANCH=""
-            elif echo "$CANDIDATE" | grep -qE '^pr/'; then
-              DEPLOY_BRANCH=""
-            else
-              DEPLOY_BRANCH="$CANDIDATE"
-            fi
-          fi
-          DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
-
-          # Amplify lowercases branch names and replaces non-alphanumerics with '-' for subdomains.
-          DEPLOY_BRANCH_SLUG=$(echo "$DEPLOY_BRANCH" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g')
-
-          AMPLIFY_APP_URL="https://main.${AMPLIFY_APP_ID}.amplifyapp.com"
-          if [ -n "$DEPLOY_BRANCH_SLUG" ] && [ "$DEPLOY_BRANCH_SLUG" != "main" ]; then
-            AMPLIFY_APP_URL="${AMPLIFY_APP_URL},https://${DEPLOY_BRANCH_SLUG}.${AMPLIFY_APP_ID}.amplifyapp.com"
-          fi
-          CONTEXT_ARGS="$CONTEXT_ARGS -c amplifyAppUrl=$AMPLIFY_APP_URL"
-          echo "Deploy branch: $DEPLOY_BRANCH (slug: $DEPLOY_BRANCH_SLUG)"
-          echo "Amplify URLs for CORS: $AMPLIFY_APP_URL"
-        fi
-
-        echo "CDK context: githubRepo=${GITHUB_REPO:-<not set>}, githubToken=${GITHUB_TOKEN:+set}"
-        echo ""
-
-        # The CloudFront site URL must be in the CORS allow-list on every deploy, or the site
-        # loses access to the API. It is an output of HostingStack, so on a first deploy create
-        # Core and Hosting first, then read it.
+        # The website's CloudFront URL must be in the CORS allow-list on every deploy, or the
+        # site loses access to the API. It is an output of AcornHostingStack, so on a first
+        # deploy create Core and Hosting first, then read it.
         site_url() {
-          aws cloudformation describe-stacks --stack-name AcornHostingStack --region "$REGION" \n            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text 2>/dev/null || echo ""
+          aws cloudformation describe-stacks --stack-name AcornHostingStack --region "$REGION" \
+            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text 2>/dev/null || echo ""
         }
         SITE_URL=$(site_url)
         if [ -z "$SITE_URL" ] || [ "$SITE_URL" = "None" ]; then
-          echo "First deploy: creating Core and Hosting stacks to get the site URL..."
-          cdk deploy AcornCoreStack AcornHostingStack --require-approval never $CONTEXT_ARGS
+          echo "First deploy: creating the Core and Hosting stacks to get the site URL..."
+          cdk deploy AcornCoreStack AcornHostingStack --require-approval never
           SITE_URL=$(site_url)
         fi
-        if [ -n "$SITE_URL" ] && [ "$SITE_URL" != "None" ]; then
-          CONTEXT_ARGS="$CONTEXT_ARGS -c siteUrl=$SITE_URL"
-          echo "Site URL for CORS: $SITE_URL"
+        if [ -z "$SITE_URL" ] || [ "$SITE_URL" = "None" ]; then
+          echo "ERROR: AcornHostingStack has no SiteUrl output." >&2
+          exit 1
         fi
+        echo "Site URL for CORS: $SITE_URL"
 
-        # Deploy all stacks
         echo "Deploying all stacks..."
-        cdk deploy --all --require-approval never --outputs-file cdk-outputs.json $CONTEXT_ARGS
+        cdk deploy --all --require-approval never --outputs-file cdk-outputs.json -c siteUrl="$SITE_URL"
+
+        echo ""
+        echo "=== PUBLISHING THE WEBSITE (S3 + CloudFront) ==="
+        bash $CODEBUILD_SRC_DIR/backend/scripts/deploy-frontend.sh
 
         echo ""
         echo "==========================================="
         echo "  DEPLOYMENT COMPLETE"
         echo "==========================================="
         echo ""
+        for STACK in AcornCoreStack AcornHostingStack AcornApiStack; do
+          echo "--- $STACK ---"
+          aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
+            --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
+            --output table 2>/dev/null || echo "  (not available)"
+          echo ""
+        done
 
-        # Print stack outputs
-        echo "--- AcornCoreStack ---"
-        aws cloudformation describe-stacks --stack-name AcornCoreStack --region "$REGION" \
-          --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
-          --output table 2>/dev/null || echo "  (not available)"
-
-        echo ""
-        echo "--- AcornHostingStack ---"
-        aws cloudformation describe-stacks --stack-name AcornHostingStack --region "$REGION" \
-          --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
-          --output table 2>/dev/null || echo "  (not available)"
-
-        echo ""
-        echo "--- AcornApiStack ---"
-        aws cloudformation describe-stacks --stack-name AcornApiStack --region "$REGION" \
-          --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
-          --output table 2>/dev/null || echo "  (not available)"
-
-        echo ""
-        echo "Post-Deploy Notes:"
-        echo "  1. Wait 3-5 minutes for Amplify to build the frontend"
-        echo "  2. Amplify auto-builds on push to main (if GitHub configured)"
-        echo "  3. Upload audio files to test the ACoRN pipeline"
+        echo "Next steps:"
+        echo "  1. Create the first user in the Cognito console (UserPoolId above); there is no sign-up page."
+        echo "  2. Open the website: $SITE_URL"
+        echo "  3. Upload a short audio file to test the pipeline."
 
   post_build:
     commands:

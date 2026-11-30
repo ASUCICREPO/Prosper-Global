@@ -48,7 +48,6 @@ if [ "$FULL_CLEANUP" = true ]; then
   echo "    - DynamoDB tables (assessments, token-map)"
   echo "    - S3 buckets (audio files, transcriptions, reports)"
   echo "    - Cognito user pools (all user accounts)"
-  echo "    - Secrets Manager secrets"
   echo "    - CodeBuild project and IAM role"
   echo ""
   echo "    THIS CANNOT BE UNDONE."
@@ -211,28 +210,8 @@ except Exception as e:
     fi
   done
 
-  # Delete Amplify apps
-  echo ""
-  echo "  → Amplify Apps"
-  AMPLIFY_APPS=$(aws amplify list-apps --region "$AWS_REGION" \
-    --query "apps[?contains(name,'${PREFIX}') || contains(name,'Acorn')].appId" --output text 2>/dev/null || echo "")
-  for APP_ID in $AMPLIFY_APPS; do
-    echo "    Deleting Amplify app: $APP_ID"
-    aws amplify delete-app --app-id "$APP_ID" --region "$AWS_REGION" 2>/dev/null || true
-  done
-
   print_success "Full resource cleanup complete"
 fi
-
-# ─── Clean up Secrets Manager ───────────────────────────────────────────────
-echo ""
-print_status "Removing secrets from Secrets Manager..."
-for SECRET_ID in "acorn/github-token"; do
-  aws secretsmanager delete-secret \
-    --secret-id "$SECRET_ID" \
-    --force-delete-without-recovery \
-    --region "$AWS_REGION" 2>/dev/null && echo "  ✓ $SECRET_ID" || echo "  - $SECRET_ID (not found)"
-done
 
 # ─── Clean up CodeBuild project ─────────────────────────────────────────────
 echo ""

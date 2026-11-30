@@ -71,7 +71,7 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 - **Next.js 15 (React 19)**: the web application, built as a static export (`output: 'export'`) so it can be served from S3 and CloudFront with no server.
   - App Router for page routing. Resource IDs travel in the query string (for example `/programs/view/?id=...`) because a static export cannot have dynamic path segments.
   - Tailwind CSS 4, Radix UI Slot, lucide-react icons and sonner toasts.
-  - AWS Amplify JS libraries (`aws-amplify`, `@aws-amplify/ui-react`) are used only for Cognito sign-in. The `Authenticator` component has sign-up hidden.
+  - AWS Amplify JS libraries (`aws-amplify`, `@aws-amplify/ui-react`) are used only for Cognito sign-in in the browser; the site is not hosted on Amplify. The `Authenticator` component has sign-up hidden.
   - `lib/api-client.ts` sends the Cognito ID token in the `Authorization` header, with a 30-second timeout and retries only for requests that are safe to repeat.
 
 ### Backend Infrastructure
@@ -142,7 +142,6 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 - **Amazon CloudFront**: serves the static site from a private S3 bucket through Origin Access Control, redirects to HTTPS, and applies the managed security-headers policy.
 - **Amazon CloudWatch**: Lambda logs, API access logs, and the alarm that wakes the Whisper endpoint.
 - **AWS CodeBuild** (optional): `deploy.sh` runs the deployment remotely with `buildspec.yml`.
-- **AWS Amplify Hosting** (optional): created only when the `githubRepo` CDK context is set; builds the same static export from GitHub. It is an alternative host, not required.
 
 ---
 
@@ -158,7 +157,7 @@ backend/
 │   └── backend.ts              # CDK app entry point: instantiates the four stacks
 ├── lib/
 │   ├── core-stack.ts           # AcornCoreStack: storage and auth
-│   ├── hosting-stack.ts        # AcornHostingStack: S3 + CloudFront (optional Amplify)
+│   ├── hosting-stack.ts        # AcornHostingStack: S3 + CloudFront website
 │   ├── api-stack.ts            # AcornApiStack: Lambdas, Step Functions, API Gateway
 │   ├── whisper-stack.ts        # AcornWhisperStack: SageMaker endpoint (optional)
 │   └── constructs/
@@ -175,13 +174,13 @@ backend/
 Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketName` and so on), so each can be deployed on its own. Order: Core, then Hosting, then Api. The Whisper stack depends only on Core.
 
 1. **AcornCoreStack**: the data and access-logs buckets, the three DynamoDB tables, the KMS key, the Cognito user pool, client and identity pool. It holds all data, so its resources are retained on deletion.
-2. **AcornHostingStack**: the private site bucket, the CloudFront distribution and a small CloudFront Function that maps `/path/` to `/path/index.html`. With the `githubRepo` context it also creates an Amplify app.
-3. **AcornApiStack**: the ten Lambda functions with per-function IAM, the `PipelineConstruct` state machine and the `ApiConstruct` REST API. It wires the API URL into Amplify when that app exists.
+2. **AcornHostingStack**: the private site bucket, the CloudFront distribution and a small CloudFront Function that maps `/path/` to `/path/index.html`.
+3. **AcornApiStack**: the ten Lambda functions with per-function IAM, the `PipelineConstruct` state machine and the `ApiConstruct` REST API.
 4. **AcornWhisperStack**: an optional second speech-to-text engine. The pipeline works without it: affected recordings simply stop with a reason.
 
 ### Deployment Automation
 
-`deploy.sh` creates a CodeBuild project and an IAM role for it, connects GitHub through an AWS CodeConnections connection, and starts a build. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), bootstraps CDK if needed, and runs `cdk deploy --all`. The static site is published with `backend/scripts/deploy-frontend.sh` (or by Amplify when that app is used). See the [Deployment Guide](./deploymentGuide.md).
+`deploy.sh` creates a CodeBuild project and an IAM role for it, connects GitHub through an AWS CodeConnections connection, and starts a build. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), bootstraps CDK if needed, runs `cdk deploy --all` with the CloudFront `siteUrl`, and publishes the website to S3 + CloudFront with `backend/scripts/deploy-frontend.sh` (which can also be run on its own). See the [Deployment Guide](./deploymentGuide.md).
 
 ---
 
@@ -410,7 +409,7 @@ Versions keep history, the self-invocation pattern avoids the API Gateway limit,
 
 ---
 
-### Decision 8: Static frontend on S3 and CloudFront; Amplify optional
+### Decision 8: Static frontend on S3 and CloudFront instead of Amplify
 
 **Date**: 2026-11-28
 **Status**: Implemented
@@ -419,14 +418,14 @@ Versions keep history, the self-invocation pattern avoids the API Gateway limit,
 Amplify Hosting builds could not be run in the original development account.
 
 **Decision**:
-Export the Next.js app as static files and serve it from a private S3 bucket behind CloudFront. The Amplify app is created only when `githubRepo` is set.
+Export the Next.js app as static files and serve it from a private S3 bucket behind CloudFront. Amplify Hosting is not used.
 
 **Alternatives Considered**:
-1. **Amplify Hosting only**: blocked in the development account.
+1. **Amplify Hosting**: its builds were blocked in the development account ("Unable to assume specified IAM Role").
 2. **Server-side rendering**: needs compute for no benefit.
 
 **Rationale**:
-The same files run on either host and in the client's account.
+S3 + CloudFront needs no build service and works the same in the client's account.
 
 **Consequences**:
 - **Positive**: low cost and no server to maintain.
