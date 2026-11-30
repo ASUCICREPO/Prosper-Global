@@ -15,15 +15,11 @@ describe('ACoRN Backend Stacks', () => {
     allowedOrigins,
   });
 
-  const hostingStack = new AcornHostingStack(app, 'TestHostingStack', {
-    env,
-    coreStackName: coreStack.stackName,
-  });
+  const hostingStack = new AcornHostingStack(app, 'TestHostingStack', { env });
 
   const apiStack = new AcornApiStack(app, 'TestApiStack', {
     env,
     coreStackName: coreStack.stackName,
-    hostingStackName: hostingStack.stackName,
     allowedOrigins,
   });
 
@@ -98,10 +94,11 @@ describe('ACoRN Backend Stacks', () => {
     template.resourceCountIs('AWS::Cognito::IdentityPool', 1);
   });
 
-  test('HostingStack has no Amplify app without GitHub context', () => {
-    const template = Template.fromStack(hostingStack);
-    // No Amplify resources when no GitHub context
+  test('HostingStack creates no Amplify resources, even with old GitHub context', () => {
+    const ghApp = new cdk.App({ context: { githubRepo: 'org/repo' } });
+    const template = Template.fromStack(new AcornHostingStack(ghApp, 'GhHosting', { env }));
     template.resourceCountIs('AWS::Amplify::App', 0);
+    template.resourceCountIs('AWS::Amplify::Branch', 0);
   });
 
   test('HostingStack serves the static frontend from private S3 via CloudFront', () => {
@@ -111,22 +108,6 @@ describe('ACoRN Backend Stacks', () => {
       PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true },
     });
     template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
-  });
-
-  test('HostingStack creates the Amplify app and branch when githubRepo is set', () => {
-    const ghApp = new cdk.App({ context: { githubRepo: 'org/repo', amplifyBranch: 'feature/x' } });
-    const core = new AcornCoreStack(ghApp, 'GhCore', { env, allowedOrigins });
-    const hosting = new AcornHostingStack(ghApp, 'GhHosting', { env, coreStackName: core.stackName });
-    const api = new AcornApiStack(ghApp, 'GhApi', {
-      env, coreStackName: core.stackName, hostingStackName: hosting.stackName, allowedOrigins,
-    });
-    const template = Template.fromStack(hosting);
-    template.resourceCountIs('AWS::Amplify::App', 1);
-    template.hasResourceProperties('AWS::Amplify::Branch', { BranchName: 'feature/x' });
-    // ApiStack sets NEXT_PUBLIC_API_URL on the app and starts a build
-    const apiTemplate = Template.fromStack(api).toJSON();
-    const types = Object.values(apiTemplate.Resources as Record<string, { Type: string }>).map((r) => r.Type);
-    expect(types.filter((t) => t === 'Custom::AWS').length).toBe(2);
   });
 
   test('Pipeline start goes through a Lambda (no direct AWS integration)', () => {

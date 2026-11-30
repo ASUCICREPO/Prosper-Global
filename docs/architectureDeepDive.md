@@ -33,7 +33,7 @@ The Step Functions state machine (4-hour limit) runs these steps for each record
 
 ### 4. Translation, Anonymization and Needs Extraction
 1. `translator` converts the transcript to English with Amazon Translate (French, Spanish, Swahili, Arabic). Languages Translate is not used for (for example Burmese) go to Claude, and Claude is also the fallback if Translate fails. English transcripts are copied unchanged.
-2. `redactor` first reads the **original-language** transcript to detect where the interview took place (`location.py`). A location is kept only if Claude quotes words from the transcript that contain the place name; it is saved as "Town, Region, Country". The redactor then removes personal details with four methods whose results are merged: regular expressions, Comprehend PII detection, Comprehend entity detection, and Claude (indirect identifiers such as a job title that singles out one person). Claude says *what* to redact and quotes the text; code finds *where*, so tokens never replace the wrong words. Each removed span becomes a token such as `[PII-PERSON-3]`. The original text of every token is stored in the PII token-map table (KMS encrypted). The redacted English text is written to `clean/<id>/redacted.txt`. If a check could not run (for example Comprehend failed), part of the text could not be checked by Claude, or a span has low confidence, the transcript is flagged: a copy is also written under `review-flagged/` and the event is logged. A flagged transcript still continues through the pipeline.
+2. `redactor` first reads the **original-language** transcript to detect where the interview took place (`location.py`). A location is kept only if Claude quotes words from the transcript that contain the place name; it is saved as "Town, Region, Country". The redactor then removes personal details with four methods whose results are merged: regular expressions, Comprehend PII detection, Comprehend entity detection, and Claude (indirect identifiers such as a job title that singles out one person). Claude says *what* to redact and quotes the text with its line; code finds *where*, so tokens never replace the wrong words. If the words are not on that line, code searches the rest of that part of the transcript (the approach used in the Tucson PD project). Each removed span becomes a token such as `[PII-PERSON-3]`. The original text of every token is stored in the PII token-map table (KMS encrypted). The redacted English text is written to `clean/<id>/redacted.txt`. If a check could not run (for example Comprehend failed), the other checks still run and the recording continues; the check's name is saved on the recording (`redactionChecksFailed`). Anything Claude named that cannot be found in the text is skipped, not guessed at, and counted (`redactionSkipped`).
 3. `extractor` reads only the redacted text. Claude lists the needs of each ~10-minute segment (up to four requests in parallel), then merges duplicates, and one request over the whole transcript produces the summary, demographics, urgent issues, recommendations and key quotes. Quotes that are not word for word in the transcript are blanked. `figures.py` then checks every sentence containing a number against the passages where that number is spoken and corrects misread units. The result is saved as `work/<id>/extracted.json` and the recording status becomes `extracted`.
 
 ### 5. Response Generation
@@ -56,7 +56,7 @@ The last pipeline step, `notifier`, is a placeholder: no email is sent.
 | `transcribe-starter` | `raw/` | Transcribe job output `work/<id>/transcript.json` | `transcribing` |
 | `transcribe-handler` | `work/<id>/transcript.json`, Whisper output | `work/<id>/processed-transcript.txt`, `work/whisper/input/`, engine and confidence | `transcribed` |
 | `translator` | `work/<id>/processed-transcript.txt` | `work/<id>/translated.txt` | `translated` |
-| `redactor` | `work/<id>/translated.txt`, `work/<id>/processed-transcript.txt` | `clean/<id>/redacted.txt`, `review-flagged/<id>/redacted.txt` (when flagged), token map, detected location, redaction counts | `redacted` |
+| `redactor` | `work/<id>/translated.txt`, `work/<id>/processed-transcript.txt` | `clean/<id>/redacted.txt`, token map, detected location, redaction counts | `redacted` |
 | `extractor` | `clean/<id>/redacted.txt` | `work/<id>/extracted.json` | `extracted` |
 | `report-generator` | `clean/<id>/redacted.txt`, `work/<id>/extracted.json` | `reports/<programId>/<reportId>.html`, report and batch items | `reported` |
 | `notifier` | pipeline output | nothing (placeholder) | unchanged |
@@ -71,7 +71,7 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 - **Next.js 15 (React 19)**: the web application, built as a static export (`output: 'export'`) so it can be served from S3 and CloudFront with no server.
   - App Router for page routing. Resource IDs travel in the query string (for example `/programs/view/?id=...`) because a static export cannot have dynamic path segments.
   - Tailwind CSS 4, Radix UI Slot, lucide-react icons and sonner toasts.
-  - AWS Amplify JS libraries (`aws-amplify`, `@aws-amplify/ui-react`) are used only for Cognito sign-in. The `Authenticator` component has sign-up hidden.
+  - AWS Amplify JS libraries (`aws-amplify`, `@aws-amplify/ui-react`) are used only for Cognito sign-in in the browser; the site is not hosted on Amplify. The `Authenticator` component has sign-up hidden.
   - `lib/api-client.ts` sends the Cognito ID token in the `Authorization` header, with a 30-second timeout and retries only for requests that are safe to repeat.
 
 ### Backend Infrastructure
@@ -125,7 +125,6 @@ A failure in any step (after three retries with backoff) marks the recording `fa
     | `raw/` | Original audio | 90 days |
     | `work/` | Transcribe output, processed transcript, translation, `extracted.json`, Whisper input and output | 90 days |
     | `clean/` | Redacted English transcripts | kept |
-    | `review-flagged/` | Copies of redacted transcripts the redactor flagged | kept |
     | `reports/` | Report HTML, one object per version | kept |
     | `models/` | Whisper model files (uploaded once by script) | kept |
 
@@ -143,7 +142,6 @@ A failure in any step (after three retries with backoff) marks the recording `fa
 - **Amazon CloudFront**: serves the static site from a private S3 bucket through Origin Access Control, redirects to HTTPS, and applies the managed security-headers policy.
 - **Amazon CloudWatch**: Lambda logs, API access logs, and the alarm that wakes the Whisper endpoint.
 - **AWS CodeBuild** (optional): `deploy.sh` runs the deployment remotely with `buildspec.yml`.
-- **AWS Amplify Hosting** (optional): created only when the `githubRepo` CDK context is set; builds the same static export from GitHub. It is an alternative host, not required.
 
 ---
 
@@ -159,7 +157,7 @@ backend/
 │   └── backend.ts              # CDK app entry point: instantiates the four stacks
 ├── lib/
 │   ├── core-stack.ts           # AcornCoreStack: storage and auth
-│   ├── hosting-stack.ts        # AcornHostingStack: S3 + CloudFront (optional Amplify)
+│   ├── hosting-stack.ts        # AcornHostingStack: S3 + CloudFront website
 │   ├── api-stack.ts            # AcornApiStack: Lambdas, Step Functions, API Gateway
 │   ├── whisper-stack.ts        # AcornWhisperStack: SageMaker endpoint (optional)
 │   └── constructs/
@@ -176,13 +174,13 @@ backend/
 Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketName` and so on), so each can be deployed on its own. Order: Core, then Hosting, then Api. The Whisper stack depends only on Core.
 
 1. **AcornCoreStack**: the data and access-logs buckets, the three DynamoDB tables, the KMS key, the Cognito user pool, client and identity pool. It holds all data, so its resources are retained on deletion.
-2. **AcornHostingStack**: the private site bucket, the CloudFront distribution and a small CloudFront Function that maps `/path/` to `/path/index.html`. With the `githubRepo` context it also creates an Amplify app.
-3. **AcornApiStack**: the ten Lambda functions with per-function IAM, the `PipelineConstruct` state machine and the `ApiConstruct` REST API. It wires the API URL into Amplify when that app exists.
+2. **AcornHostingStack**: the private site bucket, the CloudFront distribution and a small CloudFront Function that maps `/path/` to `/path/index.html`.
+3. **AcornApiStack**: the ten Lambda functions with per-function IAM, the `PipelineConstruct` state machine and the `ApiConstruct` REST API.
 4. **AcornWhisperStack**: an optional second speech-to-text engine. The pipeline works without it: affected recordings simply stop with a reason.
 
 ### Deployment Automation
 
-`deploy.sh` creates a CodeBuild project and an IAM role for it, connects GitHub through an AWS CodeConnections connection, and starts a build. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), bootstraps CDK if needed, and runs `cdk deploy --all`. The static site is published with `backend/scripts/deploy-frontend.sh` (or by Amplify when that app is used). See the [Deployment Guide](./deploymentGuide.md).
+`deploy.sh` creates a CodeBuild project and an IAM role for it, connects GitHub through an AWS CodeConnections connection, and starts a build. `buildspec.yml` installs the CDK CLI, builds and tests the backend (`npm run build`, `npm test`, Python tests), bootstraps CDK if needed, runs `cdk deploy --all` with the CloudFront `siteUrl`, and publishes the website to S3 + CloudFront with `backend/scripts/deploy-frontend.sh` (which can also be run on its own). See the [Deployment Guide](./deploymentGuide.md).
 
 ---
 
@@ -197,7 +195,7 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
   | `transcribe-starter` | read `raw/*`, read and write `work/*` |
   | `transcribe-handler` | read and write `raw/*`, `work/*` |
   | `translator` | read and write `work/*` |
-  | `redactor` | read and write `work/*`, `clean/*`, `review-flagged/*`; token-map table and KMS key |
+  | `redactor` | read and write `work/*`, `clean/*`; token-map table and KMS key |
   | `extractor` | read `clean/*`, write `work/*` |
   | `report-generator` | read `clean/*/redacted.txt` and `work/*`, read and write `reports/*` |
   | `program-manager` | read `clean/*` and `work/*/extracted.json` only |
@@ -206,7 +204,7 @@ Stacks pass values through CloudFormation exports (`<CoreStackName>-DataBucketNa
   Only the redactor can reach the original text of the PII token map, and no function reads it back today. The extractor, report generator and program manager read the anonymized text; the report generator and program manager also read `work/*/extracted.json`, which is derived from redacted text.
 - **Data Encryption**: all traffic uses TLS (the data bucket enforces SSL). The data bucket uses S3-managed encryption (SSE-S3); the PII token-map table uses a customer-managed KMS key with rotation; other tables use the default DynamoDB encryption. Report HTML escapes every piece of model output, and the web app shows reports in a sandboxed iframe (`sandbox="allow-same-origin"`, scripts disabled).
 - **Network Security**: Lambda, API Gateway and S3 are AWS-managed endpoints, with no VPC. Public access to every bucket is blocked; the site bucket is reachable only through CloudFront. The Whisper container runs with network isolation, so interview audio cannot leave it, and loads its model from our own bucket. A WAF is not attached (suppressed in cdk-nag with a reason). CloudTrail is not configured by the CDK.
-- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts, flagged copies and reports are kept until deleted. The token map has no expiry.
+- **Retention**: original audio and un-redacted working files (`raw/`, `work/`) expire after 90 days. Redacted transcripts and reports are kept until deleted. The token map has no expiry.
 - **Prompt injection**: interview text and the focus request are passed as tagged data. The focus request is first reduced to a classification and short topic names by code, quotes and citations are verified by code, and recording IDs are stripped from printed text.
 - **Known gaps**: MFA is not enabled (accepted for the MVP, noted in code). The report page loads fonts from Google Fonts when opened. The identity-pool role still allows `s3:PutObject` to `raw/*`, although the web app uploads with presigned URLs.
 
@@ -231,7 +229,6 @@ How long inputs are bounded: Claude reads transcripts in pieces (6,000 character
 - Every signed-in user can see every program. MFA is not enabled.
 - `notifier` (SES email) and `evaluator` (WER and PII-recall harness) are placeholders.
 - Reports cover one program at a time.
-- A transcript flagged for review is not blocked and there is no review screen yet.
 - Whisper has a long cold start, and its speaker labels depend on the Transcribe result.
 - There is no way to delete a recording or program from the app.
 - The web app has no automated tests; the backend has Python tests and CDK tests.
@@ -324,7 +321,7 @@ Whisper is needed rarely, so an asynchronous endpoint that scales to zero fits. 
 Models cannot count characters. When Claude returned start and end positions, tokens replaced ordinary words and sometimes left the real identifier in place.
 
 **Decision**:
-Four detection methods are combined (rules, Comprehend PII, Comprehend entities, Claude). Claude returns the exact text and the line it is on; code locates the words. Tokens always replace whole words, never a speaker label. A name found anywhere is redacted everywhere. Text that cannot be located is not guessed at: the transcript is flagged for review.
+Four detection methods are combined (rules, Comprehend PII, Comprehend entities, Claude). Claude returns the exact text and the line it is on; code locates the words. Tokens always replace whole words, never a speaker label. A name found anywhere is redacted everywhere. If the line is wrong, code searches the rest of that part of the transcript; text that still cannot be found is skipped and counted, never guessed at (as in Tucson PD).
 
 **Alternatives Considered**:
 1. **Claude returns positions**: unreliable.
@@ -335,7 +332,7 @@ A union of methods with deterministic placement gives the best recall and keeps 
 
 **Consequences**:
 - **Positive**: precise tokens, a record of what each check found.
-- **Negative**: flagged transcripts still continue and there is no review screen; recall has not been measured because the evaluator is a placeholder.
+- **Negative**: there is no human review step, so anything all four checks miss reaches the report; recall has not been measured because the evaluator is a placeholder.
 
 ---
 
@@ -412,7 +409,7 @@ Versions keep history, the self-invocation pattern avoids the API Gateway limit,
 
 ---
 
-### Decision 8: Static frontend on S3 and CloudFront; Amplify optional
+### Decision 8: Static frontend on S3 and CloudFront instead of Amplify
 
 **Date**: 2026-11-28
 **Status**: Implemented
@@ -421,14 +418,14 @@ Versions keep history, the self-invocation pattern avoids the API Gateway limit,
 Amplify Hosting builds could not be run in the original development account.
 
 **Decision**:
-Export the Next.js app as static files and serve it from a private S3 bucket behind CloudFront. The Amplify app is created only when `githubRepo` is set.
+Export the Next.js app as static files and serve it from a private S3 bucket behind CloudFront. Amplify Hosting is not used.
 
 **Alternatives Considered**:
-1. **Amplify Hosting only**: blocked in the development account.
+1. **Amplify Hosting**: its builds were blocked in the development account ("Unable to assume specified IAM Role").
 2. **Server-side rendering**: needs compute for no benefit.
 
 **Rationale**:
-The same files run on either host and in the client's account.
+S3 + CloudFront needs no build service and works the same in the client's account.
 
 **Consequences**:
 - **Positive**: low cost and no server to maintain.

@@ -94,7 +94,7 @@ class HandlerTests(unittest.TestCase):
             return original if key.endswith('processed-transcript.txt') else 'spk_0: We are in Maicao.'
         written = {}
         with patch.object(rd, 'read_s3_text', read), patch.object(rd, 'write_s3_text', lambda c, b, k, t: written.update({k: t})), \
-             patch.object(rd, '_detect_claude_pii', return_value=([], False)), patch.object(rd, '_detect_comprehend_pii', return_value=[]), \
+             patch.object(rd, '_detect_claude_pii', return_value=([], 0, 0)), patch.object(rd, '_detect_comprehend_pii', return_value=[]), \
              patch.object(rd, '_detect_comprehend_entities', return_value=[{'start': 17, 'end': 23, 'type': 'LOCATION', 'text': 'Maicao',
                                                                           'confidence': 0.9, 'detectedBy': ['comprehend_entities']}]), \
              patch.object(rd.location, 'detect', return_value=found) as detect, patch.object(rd, 'set_assessment_status') as status:

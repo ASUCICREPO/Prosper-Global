@@ -6,17 +6,14 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as os from 'os';
 import * as path from 'path';
-import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
 import { WHISPER_ENDPOINT_NAME, WHISPER_PREFIX } from './whisper-stack.js';
 import { PipelineConstruct } from './constructs/pipeline-construct.js';
 import { ApiConstruct } from './constructs/api-construct.js';
-import { amplifyBranchName } from './hosting-stack.js';
 
 export interface AcornApiStackProps extends cdk.StackProps {
   coreStackName: string;
-  hostingStackName: string;
   allowedOrigins: string[];
 }
 
@@ -30,7 +27,7 @@ export class AcornApiStack extends Stack {
 
     Aspects.of(this).add(new AwsSolutionsChecks({ verbose: true }));
 
-    const { coreStackName, hostingStackName, allowedOrigins } = props;
+    const { coreStackName, allowedOrigins } = props;
     const allowedOriginsStr = allowedOrigins.join(',');
 
     // --- Import CoreStack outputs ---
@@ -272,7 +269,7 @@ export class AcornApiStack extends Stack {
     }));
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject'],
-      resources: [`${bucketArn}/work/*`, `${bucketArn}/clean/*`, `${bucketArn}/review-flagged/*`],
+      resources: [`${bucketArn}/work/*`, `${bucketArn}/clean/*`],
     }));
     redactorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
@@ -448,73 +445,6 @@ export class AcornApiStack extends Stack {
     });
 
     // =========================================================================
-    // Amplify wiring (frontend env vars + build)
-    // Decision: Set env vars from ApiStack via UpdateApp | HostingStack deploys before the API
-    //   and cannot import the API URL without a circular reference. UpdateApp REPLACES the whole
-    //   env map, so every NEXT_PUBLIC_* var the HostingStack set is repeated here.
-    // Decision: Gated on githubRepo (not githubToken) | mirrors hosting-stack.ts.
-    // =========================================================================
-    if (this.node.tryGetContext('githubRepo')) {
-      const amplifyAppId = Fn.importValue(`${hostingStackName}-AmplifyAppId`);
-      const branchName = amplifyBranchName(this);
-      const amplifyAppArn = `arn:aws:amplify:${this.region}:${this.account}:apps/${amplifyAppId}`;
-      const amplifyEnv = {
-        AMPLIFY_MONOREPO_APP_ROOT: 'frontend',
-        NEXT_PUBLIC_API_URL: apiConstruct.apiUrl,
-        NEXT_PUBLIC_AWS_REGION: this.region,
-        NEXT_PUBLIC_USER_POOL_ID: userPoolId,
-        NEXT_PUBLIC_USER_POOL_CLIENT_ID: Fn.importValue(`${coreStackName}-UserPoolClientId`),
-        NEXT_PUBLIC_IDENTITY_POOL_ID: Fn.importValue(`${coreStackName}-IdentityPoolId`),
-      };
-      const updateEnvCall = {
-        service: 'Amplify',
-        action: 'updateApp',
-        parameters: { appId: amplifyAppId, environmentVariables: amplifyEnv },
-        physicalResourceId: PhysicalResourceId.of(`amplify-env-${Date.now()}`),
-      };
-      const updateEnv = new AwsCustomResource(this, 'UpdateAmplifyAppEnv', {
-        onCreate: updateEnvCall,
-        onUpdate: updateEnvCall,
-        installLatestAwsSdk: false,
-        policy: AwsCustomResourcePolicy.fromStatements([
-          new iam.PolicyStatement({ actions: ['amplify:UpdateApp'], resources: [amplifyAppArn] }),
-        ]),
-      });
-
-      // Build only after the env vars (with the API URL) are in place
-      const startJobCall = {
-        service: 'Amplify',
-        action: 'startJob',
-        parameters: { appId: amplifyAppId, branchName, jobType: 'RELEASE' },
-        physicalResourceId: PhysicalResourceId.of(`amplify-build-${Date.now()}`),
-      };
-      const triggerBuild = new AwsCustomResource(this, 'TriggerAmplifyBuild', {
-        onCreate: startJobCall,
-        onUpdate: startJobCall,
-        installLatestAwsSdk: false,
-        policy: AwsCustomResourcePolicy.fromStatements([
-          new iam.PolicyStatement({
-            actions: ['amplify:StartJob'],
-            // Scoped to this one app; any branch so a branch name with '/' needs no ARN encoding
-            resources: [`${amplifyAppArn}/branches/*/jobs/*`],
-          }),
-        ]),
-      });
-      triggerBuild.node.addDependency(updateEnv);
-
-      NagSuppressions.addResourceSuppressions(triggerBuild, [{
-        id: 'AwsSolutions-IAM5',
-        reason: 'amplify:StartJob on the ACoRN Amplify app only. Job IDs are created by the call itself, so the jobs/* suffix is required; branches/* avoids encoding branch names that contain "/".',
-      }], true);
-      // CDK's shared AwsCustomResource Lambda (one per stack, fixed construct ID)
-      NagSuppressions.addResourceSuppressionsByPath(this, `/${this.stackName}/AWS679f53fac002430cb0da5b7982bd2287/ServiceRole/Resource`, [{
-        id: 'AwsSolutions-IAM4',
-        appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'],
-        reason: 'CDK-vended AwsCustomResource Lambda — AWSLambdaBasicExecutionRole grants only CloudWatch Logs access for the function itself.',
-      }]);
-    }
-
-    // =========================================================================
     // CfnOutputs
     // =========================================================================
     new cdk.CfnOutput(this, 'ApiUrl', {
@@ -567,7 +497,7 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(redactorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'Comprehend DetectPiiEntities/DetectEntities do not support resource-level permissions; S3 prefix wildcards (work/*, clean/*, review-flagged/*) required for dynamic object keys',
+      reason: 'Comprehend DetectPiiEntities/DetectEntities do not support resource-level permissions; S3 prefix wildcards (work/*, clean/*) required for dynamic object keys',
     }], true);
 
     NagSuppressions.addResourceSuppressions(uploadValidatorFn, [{

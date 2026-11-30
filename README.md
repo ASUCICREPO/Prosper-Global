@@ -66,7 +66,7 @@ For complete deployment instructions, see the [Deployment Guide](./docs/deployme
 2. Deploy the stacks: `npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack`.
 3. Build and publish the site, then create your first user in the Cognito console: `bash backend/scripts/deploy-frontend.sh`.
 
-`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild (see the guide).
+`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild, including publishing the website (see the guide).
 
 ---
 
@@ -120,7 +120,7 @@ Features planned for later, including deleting data and authorised access to ori
 │   │   └── evaluator/                 # placeholder (WER / PII recall harness)
 │   ├── lib/
 │   │   ├── core-stack.ts              # storage and auth
-│   │   ├── hosting-stack.ts           # S3 + CloudFront site (optional Amplify app)
+│   │   ├── hosting-stack.ts           # S3 + CloudFront website
 │   │   ├── api-stack.ts               # Lambdas, Step Functions, API Gateway
 │   │   ├── whisper-stack.ts           # optional SageMaker Whisper endpoint
 │   │   └── constructs/                # storage, auth, api, pipeline constructs
@@ -196,10 +196,6 @@ The Claude model must be available to your account in the deployment region. The
 
 1. Check the `NEXT_PUBLIC_*` values the site was built with (`deploy-frontend.sh` reads them from the stack outputs).
 2. The site URL must be in the allowed origins. Deploy `AcornCoreStack` and `AcornApiStack` with `-c siteUrl=<your-site-url>`, and pass it on every later deploy of those stacks.
-
-### Amplify Build Fails
-
-Amplify Hosting is optional and only created when the `githubRepo` CDK context is set. If its builds fail in your account, use the S3 + CloudFront site (`deploy-frontend.sh`), which serves the same static files.
 
 ---
 

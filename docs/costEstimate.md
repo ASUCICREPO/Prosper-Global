@@ -97,5 +97,5 @@ Longer recordings scale roughly in proportion: a 60-minute interview costs about
 
 ### What Is Not Included
 
-- Data transfer for very large uploads, AWS Support plans, and any Amplify Hosting builds (the optional Amplify app is billed per build minute).
+- Data transfer for very large uploads, and AWS Support plans.
 - Taxes and AWS Marketplace terms for the Anthropic model.

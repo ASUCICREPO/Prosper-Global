@@ -55,5 +55,5 @@ aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths 
   --query "Invalidation.Id" --output text >/dev/null
 
 echo "Done: $SITE_URL"
-echo "If this is the first deploy, allow the site in CORS (once):"
-echo "  cd backend && npx cdk deploy AcornCoreStack AcornApiStack --exclusively -c siteUrl=$SITE_URL"
+echo "The API accepts requests from this site only if AcornCoreStack and AcornApiStack were deployed"
+echo "with -c siteUrl=$SITE_URL (deploy.sh does this automatically)."

@@ -8,8 +8,10 @@ Decision: Claude decides WHAT to redact, code finds WHERE (the Tucson PD approac
   model cannot count characters: the start/end positions it used to return were off, so
   tokens replaced ordinary words ("can I ask you a few questions" → "Q[PII-…]") and could
   leave the real identifier in place. Claude now returns the exact text and the id of the
-  line it is on; code locates those words. Text that can't be located is never guessed at:
-  the transcript is flagged for review instead.
+  line it is on; code locates those words, falling back to a search of the whole piece.
+  Text that still can't be found is skipped and counted on the recording, as in Tucson PD.
+Decision: no review queue | a check that fails or text that can't be found is logged and
+  counted; the other checks still run and the recording continues.
 Decision: the interview's location is found here (location.py) | afterwards the place names are gone.
 Decision: tokens always replace whole words and never a speaker label | no half-words.
 Decision: Claude reads the transcript in pieces | one reply for a long recording ran past
@@ -41,9 +43,6 @@ BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 TOKEN_MAP_TABLE = os.environ.get('TOKEN_MAP_TABLE', '')
 CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
-
-# Spans below this confidence send the transcript to human review
-REVIEW_CONFIDENCE_THRESHOLD = 0.7
 
 CLAUDE_PIECE_CHARS = 6_000
 CLAUDE_MAX_TOKENS = 8_000
@@ -289,7 +288,8 @@ def _find_words(needle, haystack):
 
 def _locate(entity, lines, piece):
     """Where an entity named by Claude is, as (start, end) offsets in the piece: on its line,
-    else a neighbouring line, else anywhere in the piece if distinctive enough. [] if not found."""
+    else a neighbouring line, else a search of the whole piece (the Tucson PD text fallback).
+    [] if not found."""
     text = str(entity.get('text') or '')
     if len(text.split()) > MAX_ENTITY_WORDS:
         return []
@@ -301,10 +301,13 @@ def _locate(entity, lines, piece):
                 found = _find_words(text, line_text)
                 if found:
                     return [(offset + a, offset + b) for a, b in found]
-    # The id was wrong. Only a name or number is distinctive enough to look for elsewhere
-    if any(c.isupper() or c.isdigit() for c in text):
-        return _find_words(text, piece)
-    return []
+    # The id was wrong: search the whole piece. A name or number is removed everywhere; an
+    # ordinary phrase ("wife of the chief") only where it is nearest the line Claude gave.
+    found = _find_words(text, piece)
+    if not found or any(c.isupper() or c.isdigit() for c in text):
+        return found
+    anchor = lines[index][1] if index is not None else 0
+    return [min(found, key=lambda span: abs(span[0] - anchor))]
 
 
 def _detect_claude_piece(piece, piece_offset):
@@ -340,8 +343,8 @@ def _claude_span(piece, start, end, piece_offset, entity):
 
 
 def _detect_claude_pii(text):
-    """Indirect identifiers found by Claude. Returns (spans, needs_review): needs_review is
-    True when part of the transcript could not be checked, or something could not be located."""
+    """Indirect identifiers found by Claude. Returns (spans, skipped, failed_pieces): skipped is
+    the number of items Claude named that could not be found in the text."""
     pieces, offset = [], 0
     for piece in split_text(text, CLAUDE_PIECE_CHARS):
         pieces.append((piece, offset))
@@ -351,7 +354,7 @@ def _detect_claude_pii(text):
         try:
             return _detect_claude_piece(*job)
         except Exception as e:
-            # Best-effort: the other three detectors still run, and the transcript is flagged
+            # Best-effort: the other three detectors still run on this part
             log_warning('Claude PII detection failed for part of the transcript', error=str(e))
             return None
 
@@ -361,7 +364,7 @@ def _detect_claude_pii(text):
     unresolved = sum(r[1] for r in results if r)
     if failed or unresolved:
         log_warning('Claude PII check incomplete', pieces=len(pieces), failedPieces=failed, unresolved=unresolved)
-    return [span for r in results if r for span in r[0]], bool(failed or unresolved)
+    return [span for r in results if r for span in r[0]], unresolved, failed
 
 
 _NAME_TYPES = {'PERSON', 'NAME'}
@@ -484,8 +487,8 @@ def lambda_handler(event, context):
         text = read_s3_text(s3_client, BUCKET_NAME, translated_key)
 
         found_location = location.detect(bedrock_client, CLAUDE_MODEL_ID, _original_transcript(assessment_id) or text)
-        claude_spans, claude_needs_review = _detect_claude_pii(text)
-        failures = []  # checks that could not run: the others still do, and a person should look
+        claude_spans, skipped, failed_pieces = _detect_claude_pii(text)
+        failures = ['claude'] if failed_pieces else []  # checks that could not run; the others still do
         detections = {
             'regex': _detect_regex_pii(text),
             'comprehendPii': _detect_comprehend_pii(text, failures),
@@ -508,13 +511,6 @@ def lambda_handler(event, context):
         redacted_key = f'clean/{assessment_id}/redacted.txt'
         write_s3_text(s3_client, BUCKET_NAME, redacted_key, redacted_text)
 
-        flagged_for_review = claude_needs_review or bool(failures) or any(
-            s.get('confidence', 1.0) < REVIEW_CONFIDENCE_THRESHOLD for s in merged_spans)
-        if flagged_for_review:
-            review_key = f'review-flagged/{assessment_id}/redacted.txt'
-            write_s3_text(s3_client, BUCKET_NAME, review_key, redacted_text)
-            log_info('Redaction flagged for review', assessmentId=assessment_id, reviewKey=review_key)
-
         if ASSESSMENTS_TABLE:
             # Counts per check (before merging overlaps) and the final number of identifiers
             # removed — shown on the recording page so reviewers can see what was anonymized.
@@ -522,16 +518,20 @@ def lambda_handler(event, context):
                 dynamodb.Table(ASSESSMENTS_TABLE), assessment_id, 'redacted',
                 redactionCounts={name: len(spans) for name, spans in detections.items()},
                 piiCount=len(merged_spans),
+                # As in Tucson PD: items that could not be applied, and checks that could not run
+                redactionSkipped=skipped,
+                redactionChecksFailed=sorted(set(failures)),
                 **({'extractedLocation': found_location} if found_location else {}),
             )
 
         log_info('Redaction complete', assessmentId=assessment_id, redactedS3Key=redacted_key,
-                 piiCount=len(merged_spans), flaggedForReview=flagged_for_review)
+                 piiCount=len(merged_spans), skipped=skipped, checksFailed=sorted(set(failures)))
         return {
             'assessmentId': assessment_id,
             'redactedS3Key': redacted_key,
             'piiCount': len(merged_spans),
-            'flaggedForReview': flagged_for_review,
+            'redactionSkipped': skipped,
+            'redactionChecksFailed': sorted(set(failures)),
             'location': found_location,
         }
     except Exception as e:
