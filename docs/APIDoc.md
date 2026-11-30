@@ -470,7 +470,7 @@ Report generation is bounded by Amazon Bedrock quotas rather than by the API. Cl
 
 ## SDK / Client Examples
 
-The examples assume you already have a Cognito ID token for the signed-in user (the web app obtains it with Amplify). They are illustrations, not scripts from the repository.
+The examples assume you already have a Cognito ID token for the signed-in user (the web app obtains it with the Amplify JavaScript sign-in library). They are illustrations, not scripts from the repository.
 
 ### JavaScript/TypeScript
 ```typescript

@@ -45,7 +45,7 @@ Before you deploy, you must have the following:
   - Lambda, API Gateway, Step Functions, CloudWatch Logs
   - CloudFront
   - SageMaker and Application Auto Scaling (Whisper stack)
-  - Amplify, CodeBuild, CodeConnections, Secrets Manager (only for the options that use them)
+  - CodeBuild and CodeConnections (only for `deploy.sh`)
 - [ ] `deploy.sh` gives its CodeBuild role `AdministratorAccess` and labels it "sandbox only". Replace it with a narrower role before using the script in production.
 
 ### Software Dependencies
@@ -108,10 +108,6 @@ There is no `.env` file for the backend. Configuration comes from CDK context (`
    | Context key | Used for | Example |
    |-------------|----------|---------|
    | `siteUrl` | CloudFront site URL, added to the CORS allow-list (comma-separated list allowed). Set after the first site deploy. | `https://<distribution-id>.cloudfront.net` |
-   | `amplifyAppUrl` | Amplify URLs to add to CORS (comma-separated) | `https://main.<app-id>.amplifyapp.com` |
-   | `githubRepo` | `owner/repo`; when set, the hosting stack also creates an Amplify app | `<your-org>/<your-repo>` |
-   | `githubToken` | GitHub token used once to create the Amplify app's GitHub connection | `<token>` |
-   | `amplifyBranch` | Branch Amplify builds (default `main`) | `main` |
 
    `http://localhost:3000` is always allowed. `deploy.sh` (through CodeBuild) reads the CloudFront site URL from `AcornHostingStack` and passes `siteUrl` automatically.
 
@@ -148,7 +144,7 @@ There are two ways to deploy. Both end with the same stacks.
 | Stack | Contents | Depends on |
 |-------|----------|-----------|
 | `AcornCoreStack` | S3 buckets, DynamoDB tables, KMS key, Cognito | |
-| `AcornHostingStack` | S3 + CloudFront site (and an Amplify app if `githubRepo` is set) | Core |
+| `AcornHostingStack` | S3 + CloudFront website | Core |
 | `AcornApiStack` | Lambdas, Step Functions, API Gateway | Core, Hosting |
 | `AcornWhisperStack` | Optional SageMaker Whisper endpoint | Core |
 
@@ -197,16 +193,15 @@ There are two ways to deploy. Both end with the same stacks.
 `./deploy.sh` needs only the AWS CLI locally. It:
 
 1. Creates an AWS CodeConnections connection named `acorn-github`. The first run stops and asks you to authorize the connection once in the AWS console, then you run it again.
-2. Asks for a GitHub token (first run only; stored in Secrets Manager as `acorn/github-token` and used once to create the Amplify app).
-3. Creates the `acorn-codebuild-role` IAM role (`AdministratorAccess`) and the `acorn-deployment` CodeBuild project, using the repository's `origin` remote and your current branch (override with `--branch=<name>`).
-4. Starts a build that follows `buildspec.yml`: build and test the backend, bootstrap CDK if needed, then `cdk deploy --all`, and streams the log.
+2. Creates the `acorn-codebuild-role` IAM role (`AdministratorAccess`) and the `acorn-deployment` CodeBuild project, using the repository's `origin` remote and your current branch (override with `--branch=<name>`).
+3. Starts a build that follows `buildspec.yml` and streams the log: build and test the backend, bootstrap CDK if needed, `cdk deploy --all` with the CloudFront `siteUrl`, then build the website and publish it to S3 + CloudFront (`deploy-frontend.sh`).
 
-Later runs of `./deploy.sh` redeploy; use `./deploy.sh --reconfigure` to change the token or settings.
+Later runs of `./deploy.sh` redeploy; use `./deploy.sh --reconfigure` to update the CodeBuild project settings.
 
 Things to know about this option:
-- Because `deploy.sh` sets `githubRepo`, it also creates the Amplify app. Amplify, not CloudFront, is the host it prints (`App URL`). The CloudFront site is still created; fill it with `deploy-frontend.sh` if you prefer it.
+- It prints the website address (the CloudFront `SiteUrl`) at the end. You still create the first user yourself (see [Frontend Deployment](#frontend-deployment), step 3).
 - `cdk deploy --all` includes `AcornWhisperStack`. Either set up the Whisper backup first (next section) or deploy the three main stacks with Option A.
-- The build passes `amplifyAppUrl` but not `siteUrl`. If you use the CloudFront site, add `siteUrl` as described in the next section whenever Core or Api are redeployed some other way.
+- The build reads the CloudFront site URL from `AcornHostingStack` and passes it as `siteUrl`, so the website keeps access to the API after every redeploy.
 
 #### Optional: the Whisper backup engine
 
@@ -242,8 +237,6 @@ The pipeline works without it: a recording that Amazon Transcribe cannot read re
 
 3. **Create the first user.** There is no sign-up page. In the Cognito console, open the user pool (`UserPoolId` output) and create a user with the person's email address. Cognito emails a temporary password that is valid for 7 days; the user chooses a new password on first sign-in.
 
-4. **Amplify alternative.** With the `githubRepo` context the Amplify app builds `frontend/` from GitHub (static export, `frontend/out`) and `AcornApiStack` supplies its `NEXT_PUBLIC_*` variables and starts the build. This is how `deploy.sh` hosts the site.
-
 ---
 
 ## Post-Deployment Verification
@@ -266,7 +259,7 @@ The pipeline works without it: a recording that Amazon Transcribe cannot read re
 
 1. **Access the application**
 
-   Navigate to the `SiteUrl` of `AcornHostingStack` (CloudFront) or the Amplify `App URL`.
+   Navigate to the `SiteUrl` output of `AcornHostingStack` (the CloudFront address).
 
 2. **Test basic functionality**
    - [ ] The sign-in page appears and a user you created can sign in and set a new password
@@ -318,12 +311,6 @@ Press the button. The start request is idempotent, so pressing it twice is safe.
 **Solution**:
 After 20 minutes the site shows it as failed. Open it and choose "Try again"; the retry rebuilds the same version.
 
-#### Issue: Amplify build fails
-**Symptoms**: Amplify reports an error such as "Unable to assume specified IAM Role".
-
-**Solution**:
-Use the S3 + CloudFront site (`bash backend/scripts/deploy-frontend.sh`). It serves the same static files. Amplify is optional.
-
 #### Issue: CDK Bootstrap Error
 **Symptoms**: Error message about CDK not being bootstrapped
 
@@ -350,7 +337,7 @@ To remove the deployed stacks:
 ./destroy.sh
 ```
 
-`destroy.sh` deletes `AcornWhisperStack` (if deployed), `AcornApiStack`, `AcornHostingStack` and `AcornCoreStack`, then the CodeBuild project, the `acorn-codebuild-role` role and the `acorn/github-token` secret. By default (safe mode) the data-bearing resources are retained: the data bucket, the DynamoDB tables, the KMS key and the Cognito user pool. `./destroy.sh --full` also deletes buckets and tables whose names start with `acorn`, Cognito user pools with `acorn` in the name, matching log groups and Amplify apps, after you type `delete everything`.
+`destroy.sh` deletes `AcornWhisperStack` (if deployed), `AcornApiStack`, `AcornHostingStack` and `AcornCoreStack`, then the CodeBuild project and the `acorn-codebuild-role` role. By default (safe mode) the data-bearing resources are retained: the data bucket, the DynamoDB tables, the KMS key and the Cognito user pool. `./destroy.sh --full` also deletes buckets and tables whose names start with `acorn`, Cognito user pools with `acorn` in the name and matching log groups, after you type `delete everything`.
 
 > **Warning**: `--full` permanently deletes interview data, reports and user accounts. Back up anything you need first. Check the account and region it prints.
 
