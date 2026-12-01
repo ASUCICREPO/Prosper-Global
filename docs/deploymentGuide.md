@@ -2,6 +2,8 @@
 
 This guide explains how to deploy ACoRN into an AWS account with one command, `./deploy.sh`.
 
+> **Before you begin:** See [aws-prerequisites.md](./aws-prerequisites.md) for AWS account setup, IAM, CLI, and service-enablement prerequisites. Complete that document's checklist before starting the deployment steps below.
+
 ---
 
 ## Table of Contents
@@ -24,28 +26,13 @@ This guide explains how to deploy ACoRN into an AWS account with one command, `.
 
 ## Requirements
 
-### Accounts
-- [ ] **AWS account** where you can sign in as an administrator - [Create an AWS Account](https://aws.amazon.com/)
-- [ ] **Amazon Bedrock model access** for Claude Sonnet 4.6. ACoRN calls the US cross-region inference profile `us.anthropic.claude-sonnet-4-6`, so deploy in a US region (`us-east-1` recommended). Open the Bedrock console → **Model access** and enable Claude Sonnet 4.6 before the first recording is processed.
-- [ ] **Optional, for the Whisper backup only:** a SageMaker quota of at least 1 for **`ml.g4dn.xlarge for endpoint usage`** (Service Quotas → Amazon SageMaker). New accounts often have 0; request an increase before turning Whisper on.
-
-### Local Requirements (only if not using CloudShell)
-- [ ] **AWS CLI** (v2.x) - [Install AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), signed in to the target account (`aws configure` or `aws sso login`)
-- [ ] **Git** - [Install Git](https://git-scm.com/downloads)
-- [ ] **Bash**: on Windows use Git Bash or WSL
-
-> **Note**: You do **not** need Node.js, the AWS CDK, Docker or Python on your machine. The build runs in AWS CodeBuild. If you deploy from **AWS CloudShell**, you need nothing installed at all.
-
-> **No GitHub setup.** `deploy.sh` packages the code you have checked out and uploads it to a private S3 bucket in your account. There is no GitHub token, GitHub App or connection to authorize.
+See [aws-prerequisites.md](./aws-prerequisites.md) for the full list of account, IAM, AWS CLI, and service-enablement requirements (Bedrock model access, SageMaker quota for the Whisper backup, local tooling, etc.) needed before deploying.
 
 ---
 
 ## Pre-Deployment
 
-1. **Choose the region.** Use `us-east-1` unless you have a reason not to (see Bedrock above).
-2. **Enable Bedrock access** to Claude Sonnet 4.6 in that region.
-3. **Decide on the Whisper backup.** It adds a GPU speech-to-text engine for recordings Amazon Transcribe can't read reliably. If you want it, check the SageMaker quota above. You can also turn it on later.
-4. **Have an email address ready for the first user.** ACoRN has no sign-up page; the deployment emails this person an invitation.
+All pre-deployment decisions (region, Bedrock access, Whisper, first user's email) are covered in [aws-prerequisites.md](./aws-prerequisites.md), including its Section 9 final checklist. Complete that checklist before starting the deployment steps below.
 
 ---
 

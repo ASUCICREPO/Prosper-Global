@@ -66,6 +66,8 @@ These are consistent with what [`deploymentGuide.md`](./deploymentGuide.md) stat
 
 > Node.js, the CDK CLI, Docker, and Python are **not** required on your machine — the build runs inside AWS CodeBuild.
 
+> **No GitHub setup needed.** `deploy.sh` packages the code from your local checkout (`git archive`) and uploads it to a private S3 bucket in your own account. There is no GitHub token, GitHub App, or connection to authorize.
+
 ---
 
 ## 5. Service-Specific Prerequisites and Quotas
