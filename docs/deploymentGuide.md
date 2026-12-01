@@ -12,8 +12,6 @@ This guide explains how to deploy ACoRN into an AWS account with one command, `.
   - [Requirements](#requirements)
   - [Pre-Deployment](#pre-deployment)
   - [Deployment](#deployment)
-    - [Option A: Deploy from AWS CloudShell (Recommended)](#option-a-deploy-from-aws-cloudshell-recommended)
-    - [Option B: Deploy from a Local Terminal](#option-b-deploy-from-a-local-terminal)
     - [What deploy.sh Does](#what-deploysh-does)
     - [Redeploying and Changing Settings](#redeploying-and-changing-settings)
   - [Post-Deployment Verification](#post-deployment-verification)
@@ -38,9 +36,7 @@ All pre-deployment decisions (region, Bedrock access, Whisper, first user's emai
 
 ## Deployment
 
-### Option A: Deploy from AWS CloudShell (Recommended)
-
-This option needs nothing installed on your machine.
+Deployment is done entirely from AWS CloudShell; nothing needs to be installed on your machine.
 
 1. Sign in to the [AWS Console](https://console.aws.amazon.com/) and switch to the region you chose (top-right).
 2. Click the **CloudShell** icon (terminal icon in the top navigation bar) and wait for the shell to start.
@@ -51,28 +47,13 @@ This option needs nothing installed on your machine.
    chmod +x deploy.sh
    ./deploy.sh
    ```
+   To deploy to a specific region: `AWS_REGION=us-east-1 ./deploy.sh`.
 4. Answer the prompts:
    - **First user's email**: receives an invitation with a temporary password (press Enter to skip).
    - **Turn on the Whisper backup? (y/N)**: `N` unless you have the GPU quota.
    - **Deploy ACoRN with these settings? (y/N)**: `y`.
 5. Wait for the build to finish (about 15-25 minutes on a first deploy; longer with Whisper, which copies a 3 GB model). The build log is shown as it runs.
 6. Note the **Website** address printed at the end, and check the first user's inbox for the invitation.
-
-### Option B: Deploy from a Local Terminal
-
-1. Check that the AWS CLI is signed in to the right account and region:
-   ```bash
-   aws sts get-caller-identity
-   aws configure get region
-   ```
-2. Get the code and run the script:
-   ```bash
-   git clone https://github.com/ASUCICREPO/Prosper-Global.git
-   cd Prosper-Global
-   ./deploy.sh
-   ```
-   To deploy to a specific region: `AWS_REGION=us-east-1 ./deploy.sh`.
-3. Answer the same prompts as in Option A.
 
 > **Note**: `deploy.sh` deploys the **last commit** of your checkout. If you have uncommitted changes it says so; commit them first if you want them deployed.
 
@@ -158,9 +139,6 @@ Type `delete everything` to confirm. It also deletes buckets and tables whose na
 ---
 
 ## Troubleshooting
-
-### Issue: `deploy.sh` says the AWS credentials are not configured or expired
-**Solution**: Sign in again (`aws sso login`, or new access keys with `aws configure`) and rerun `./deploy.sh`. In CloudShell this does not happen.
 
 ### Issue: The build log stops with "Lost contact with AWS"
 **Symptoms**: Your credentials expired, or CloudShell disconnected, while the build was running.

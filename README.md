@@ -100,7 +100,7 @@ A 30-minute recording costs about **$1.23** to process (about $0.04 per minute o
 
 ## Future Improvements
 
-Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements/README.md).
+Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements.md).
 
 ---
 
@@ -169,7 +169,7 @@ Expired S3 objects are removed by lifecycle rules, including old object versions
 │   ├── modificationGuide.md
 │   ├── projectClosure.md
 │   ├── costEstimate.md
-│   ├── future-improvements/           # one doc per planned feature
+│   ├── future-improvements.md
 │   └── media/
 │       └── architecture.png
 ├── buildspec.yml                      # CodeBuild deployment steps

@@ -46,7 +46,7 @@ If you have a data-residency requirement that rules out `us-east-1`, let the dep
 - [ ] **An IAM identity (user or role) for the deployment team** with sufficient permissions to:
   - Bootstrap and deploy AWS CDK stacks (CloudFormation, IAM role creation, and the specific services below)
   - Create and run the AWS CodeBuild project and its IAM role used by `deploy.sh`
-  - Sign in via the AWS Console (for CloudShell-based deployment) or via `aws configure` / `aws sso login` (for local deployment)
+  - Sign in to the AWS Console to use AWS CloudShell (the only supported deployment method)
 - [ ] **Decide who gets console/CLI access**:
   - **Deployment team**: needs the elevated access above, for deployment only (not necessarily long-term).
   - **Application administrators** (your staff): need Cognito console access to invite/manage users (see [Adding Users](./deploymentGuide.md#adding-users)) and, optionally, read-only CloudFormation/CloudWatch access to check deployment status and logs.
@@ -57,16 +57,14 @@ If you have a data-residency requirement that rules out `us-east-1`, let the dep
 
 ## 4. AWS CLI and CDK Bootstrap
 
-These are consistent with what [`deploymentGuide.md`](./deploymentGuide.md) states:
+These are consistent with what [`deploymentGuide.md`](./deploymentGuide.md) states. Deployment is done entirely from **AWS CloudShell**, so nothing is installed on your machine — the AWS CLI is **not** a prerequisite:
 
-- [ ] **AWS CLI v2.x** installed and signed in to the target account (`aws configure` or `aws sso login`) — **only required if deploying from a local terminal.** If deploying from **AWS CloudShell**, nothing needs to be installed locally.
-- [ ] **Git** installed (local deployment only) — and Bash available (Git Bash or WSL on Windows).
 - [ ] **CDK bootstrap**: the deployment script bootstraps the CDK (`CDKToolkit` CloudFormation stack) automatically, once per account/region, the first time it runs. You do not need to run this yourself, but the IAM identity used for deployment must have permission to create it.
-- [ ] Confirm which AWS account and region you're deploying into (`aws sts get-caller-identity`, `aws configure get region`) before the first deployment, to avoid deploying to the wrong place.
+- [ ] Confirm which AWS account and region you're deploying into (`aws sts get-caller-identity`, `aws configure get region`, run inside CloudShell) before the first deployment, to avoid deploying to the wrong place.
 
-> Node.js, the CDK CLI, Docker, and Python are **not** required on your machine — the build runs inside AWS CodeBuild.
+> Node.js, the CDK CLI, Docker, Python, the AWS CLI, and Git are **not** required on your machine — CloudShell already has Git and the AWS CLI preinstalled and signed in to your console session, and the build itself runs inside AWS CodeBuild.
 
-> **No GitHub setup needed.** `deploy.sh` packages the code from your local checkout (`git archive`) and uploads it to a private S3 bucket in your own account. There is no GitHub token, GitHub App, or connection to authorize.
+> **No GitHub setup needed.** `deploy.sh` packages the code from the CloudShell checkout (`git archive`) and uploads it to a private S3 bucket in your own account. There is no GitHub token, GitHub App, or connection to authorize.
 
 ---
 
@@ -137,7 +135,6 @@ Complete these items before the team can begin deployment:
 - [ ] Deployment region confirmed (recommended: `us-east-1`)
 - [ ] IAM identity created for the deployment team with sufficient permissions for CDK bootstrap/deploy and CodeBuild
 - [ ] Decided who on your team needs Cognito console access to manage users post-deployment
-- [ ] AWS CLI installed and signed in (**only if deploying from a local terminal**, not CloudShell)
 - [ ] **Amazon Bedrock model access enabled for Claude Sonnet 4.6** in the deployment region
 - [ ] Decision made on enabling the Whisper backup speech-to-text engine
 - [ ] If Whisper is enabled: SageMaker quota increase requested for `ml.g4dn.xlarge for endpoint usage` (at least 1)
