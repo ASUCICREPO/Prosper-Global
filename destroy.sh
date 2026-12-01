@@ -48,7 +48,7 @@ if [ "$FULL_CLEANUP" = true ]; then
   echo "    - DynamoDB tables (assessments, token-map)"
   echo "    - S3 buckets (audio files, transcriptions, reports)"
   echo "    - Cognito user pools (all user accounts)"
-  echo "    - CodeBuild project and IAM role"
+  echo "    - CodeBuild project, IAM role and deployment source bucket"
   echo ""
   echo "    THIS CANNOT BE UNDONE."
   echo ""
@@ -219,25 +219,11 @@ print_status "Removing CodeBuild project..."
 aws codebuild delete-project --name "$CODEBUILD_PROJECT_NAME" --region "$AWS_REGION" 2>/dev/null && \
   print_success "CodeBuild project deleted" || echo "  (not found)"
 
-# Remove any legacy PAT-based GitHub source credential
-CRED_ARN=$(aws codebuild list-source-credentials --region "$AWS_REGION" \
-  --query "sourceCredentialsInfos[?serverType=='GITHUB'].arn" --output text 2>/dev/null || echo "")
-if [ -n "$CRED_ARN" ] && [ "$CRED_ARN" != "None" ]; then
-  aws codebuild delete-source-credentials --arn "$CRED_ARN" --region "$AWS_REGION" 2>/dev/null || true
-  echo "  ✓ Legacy GitHub source credential removed from CodeBuild"
-fi
-
-# On --full, remove the CodeConnections connection for a complete wipe.
-if [ "$FULL_CLEANUP" = true ]; then
-  CONNECTION_NAME="acorn-github"
-  CONN_ARN=$(aws codeconnections list-connections --region "$AWS_REGION" \
-    --query "Connections[?ConnectionName=='$CONNECTION_NAME'].ConnectionArn | [0]" \
-    --output text 2>/dev/null || echo "")
-  if [ -n "$CONN_ARN" ] && [ "$CONN_ARN" != "None" ]; then
-    aws codeconnections delete-connection --connection-arn "$CONN_ARN" --region "$AWS_REGION" 2>/dev/null && \
-      echo "  ✓ CodeConnections connection deleted ($CONNECTION_NAME)" || \
-      echo "  - CodeConnections connection ($CONNECTION_NAME) could not be deleted"
-  fi
+# Deployment source packages uploaded by deploy.sh (code only, no data)
+SOURCE_BUCKET="acorn-deploy-source-${ACCOUNT}-${AWS_REGION}"
+if aws s3api head-bucket --bucket "$SOURCE_BUCKET" >/dev/null 2>&1; then
+  aws s3 rm "s3://$SOURCE_BUCKET" --recursive --only-show-errors 2>/dev/null || true
+  aws s3api delete-bucket --bucket "$SOURCE_BUCKET" --region "$AWS_REGION" 2>/dev/null &&     echo "  ✓ Deployment source bucket deleted ($SOURCE_BUCKET)" || echo "  - $SOURCE_BUCKET could not be deleted"
 fi
 
 # ─── Clean up IAM Role ──────────────────────────────────────────────────────

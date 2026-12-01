@@ -5,7 +5,8 @@ import { AcornHostingStack } from '../lib/hosting-stack.js';
 import { AcornApiStack } from '../lib/api-stack.js';
 
 describe('ACoRN Backend Stacks', () => {
-  const app = new cdk.App();
+  // Same Lambda log-group behaviour as cdk.json
+  const app = new cdk.App({ context: { '@aws-cdk/aws-lambda:useCdkManagedLogGroup': true } });
 
   const env = { account: '123456789012', region: 'us-east-1' };
   const allowedOrigins = ['http://localhost:3000'];
@@ -167,6 +168,28 @@ describe('ACoRN Backend Stacks', () => {
       })]) },
     });
     expect(JSON.stringify(template.toJSON())).not.toContain('transcribe.amazonaws.com');
+  });
+
+  test('Removed personal details (token map) expire through DynamoDB TTL', () => {
+    Template.fromStack(coreStack).hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
+    });
+  });
+
+  test('Every Lambda log group and the API access log keep logs for 90 days', () => {
+    const template = Template.fromStack(apiStack);
+    const groups = Object.values(template.findResources('AWS::Logs::LogGroup')) as { Properties: { RetentionInDays: number } }[];
+    expect(groups.length).toBeGreaterThanOrEqual(11);
+    groups.forEach((g) => expect(g.Properties.RetentionInDays).toBe(90));
+  });
+
+  test('The report generator reads only anonymized files (clean/), never work/', () => {
+    const policies = JSON.stringify(Template.fromStack(apiStack).findResources('AWS::IAM::Policy'));
+    const reportPolicy = Object.entries(Template.fromStack(apiStack).findResources('AWS::IAM::Policy'))
+      .find(([id]) => id.startsWith('ReportGeneratorFn'));
+    expect(reportPolicy).toBeDefined();
+    expect(JSON.stringify(reportPolicy![1])).not.toContain('/work/');
+    expect(policies).toContain('/clean/*/extracted.json');
   });
 
 });

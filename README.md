@@ -40,6 +40,7 @@ All work produced is open source. More information can be found in the GitHub re
 | [Modification Guide](#modification-guide)           | Guide for developers extending the project               |
 | [Cost Estimate](#cost-estimate)                     | Estimated monthly AWS cost by usage                      |
 | [Future Improvements](#future-improvements)         | Features planned for later                               |
+| [Data Retention](#data-retention)                   | How long each kind of data is kept                       |
 | [Troubleshooting](#troubleshooting)                 | Common issues and solutions                              |
 | [Removing Commit History](#removing-commit-history) | Steps to clean commit history when using as a template   |
 | [Credits](#credits)                                 | Contributors and acknowledgments                         |
@@ -61,12 +62,15 @@ For a detailed explanation of the architecture and architectural decisions, see 
 
 For complete deployment instructions, see the [Deployment Guide](./docs/deploymentGuide.md).
 
-**Quick Start** (needs AWS credentials, Node.js 22, and Bedrock access to the Claude model; see the guide for details and the optional Whisper backup):
-1. Install and bootstrap: `cd backend && npm install`, then `cdk bootstrap aws://<your-account-id>/<region>`.
-2. Deploy the stacks: `npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack`.
-3. Build and publish the site, then create your first user in the Cognito console: `bash backend/scripts/deploy-frontend.sh`.
-
-`./deploy.sh` is an alternative that runs the same deployment remotely in AWS CodeBuild, including publishing the website (see the guide).
+**Quick Start** (one command; easiest from AWS CloudShell, where nothing needs installing):
+1. Enable Bedrock access to Claude Sonnet 4.6 in your region (`us-east-1` recommended).
+2. Run:
+   ```bash
+   git clone https://github.com/ASUCICREPO/Prosper-Global.git
+   cd Prosper-Global
+   ./deploy.sh
+   ```
+3. Answer the prompts (first user's email, optional Whisper backup). The script bootstraps CDK if needed, deploys everything through AWS CodeBuild, publishes the website, emails the first user an invitation and prints the website address.
 
 ---
 
@@ -96,7 +100,24 @@ A 30-minute recording costs about **$1.23** to process (about $0.04 per minute o
 
 ## Future Improvements
 
-Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements/README.md).
+Features planned for later, including deleting data and authorised access to original transcripts, are listed in [Future Improvements](./docs/future-improvements.md).
+
+---
+
+## Data Retention
+
+ACoRN keeps identifying data for **90 days** and anonymized data until someone deletes it.
+
+| Data | Where | Kept for |
+| :--- | :--- | :--- |
+| Original audio | S3 `raw/` | 90 days |
+| Working files that are not anonymized (transcripts in the original language, translations, Whisper output) | S3 `work/` | 90 days |
+| Personal details removed during anonymization (the original text behind each `[PII-…]` token) | DynamoDB token-map table, KMS-encrypted | 90 days (DynamoDB TTL on `expiresAt`) |
+| Application and API logs | CloudWatch Logs | 90 days |
+| Anonymized transcripts and analysis notes | S3 `clean/` | Until deleted |
+| Reports | S3 `reports/` and the programs table | Until deleted |
+
+Expired S3 objects are removed by lifecycle rules, including old object versions (the bucket is versioned). DynamoDB usually deletes expired token-map items within 48 hours of their expiry time. Point-in-time recovery keeps restorable copies of the DynamoDB tables for up to 35 days. To change a period, see `backend/lib/constructs/storage-construct.ts` (S3 and token map), `TOKEN_MAP_RETENTION_DAYS` in `backend/lambda/redactor/handler.py`, and the log groups in `backend/lib/api-stack.ts`.
 
 ---
 
@@ -125,6 +146,7 @@ Features planned for later, including deleting data and authorised access to ori
 │   │   ├── whisper-stack.ts           # optional SageMaker Whisper endpoint
 │   │   └── constructs/                # storage, auth, api, pipeline constructs
 │   ├── scripts/
+│   │   ├── cdk-bootstrap-template.yaml # standard CDK bootstrap (used by deploy.sh)
 │   │   ├── deploy-frontend.sh         # build and publish the static site
 │   │   └── upload-whisper-model.sh    # copy the Whisper model into S3
 │   ├── test/                          # pytest files and CDK tests (backend.test.ts)
@@ -147,11 +169,11 @@ Features planned for later, including deleting data and authorised access to ori
 │   ├── modificationGuide.md
 │   ├── projectClosure.md
 │   ├── costEstimate.md
-│   ├── future-improvements/           # one doc per planned feature
+│   ├── future-improvements.md
 │   └── media/
 │       └── architecture.png
 ├── buildspec.yml                      # CodeBuild deployment steps
-├── deploy.sh                          # deploy through CodeBuild
+├── deploy.sh                          # one-command deployment (through CodeBuild)
 ├── destroy.sh                         # remove the stacks (and optionally all data)
 ├── LICENSE
 └── README.md
@@ -179,12 +201,11 @@ Features planned for later, including deleting data and authorised access to ori
 
 See the [Deployment Guide](./docs/deploymentGuide.md#troubleshooting) and the [User Guide](./docs/userGuide.md#troubleshooting) for more detail.
 
-### CDK Deployment Fails
+### Deployment Fails
 
-1. Run `npx cdk synth` from `backend/` to check for issues (cdk-nag findings appear here).
+1. `deploy.sh` prints a link to the CodeBuild log when a build fails; the log shows the failing step.
 2. Verify AWS credentials: `aws sts get-caller-identity`.
-3. Ensure CDK is bootstrapped: `cdk bootstrap aws://<your-account-id>/<region>`.
-4. Review CloudFormation events in the AWS Console.
+3. Review the CloudFormation events of the failing stack in the AWS Console.
 
 ### Pipeline Steps Fail With Access Denied From Bedrock
 

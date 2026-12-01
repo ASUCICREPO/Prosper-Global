@@ -20,6 +20,7 @@ Decision: Claude reads the transcript in pieces | one reply for a long recording
 
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
@@ -43,6 +44,9 @@ BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 TOKEN_MAP_TABLE = os.environ.get('TOKEN_MAP_TABLE', '')
 CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+
+# Removed personal details are deleted from the token map after this (DynamoDB TTL)
+TOKEN_MAP_RETENTION_DAYS = 90
 
 CLAUDE_PIECE_CHARS = 6_000
 CLAUDE_MAX_TOKENS = 8_000
@@ -460,6 +464,10 @@ def _redact_text(text, merged_spans, assessment_id):
             'piiType': pii_type,
             'detectedBy': span.get('detectedBy', []),
         })
+
+    expires_at = int(time.time()) + TOKEN_MAP_RETENTION_DAYS * 24 * 3600
+    for mapping in token_mappings:
+        mapping['expiresAt'] = expires_at
 
     # Append remaining text after the last span
     redacted_parts.append(text[last_end:])

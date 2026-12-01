@@ -112,7 +112,7 @@ def _load_extracted(recordings):
     loaded = []
     for rec in recordings:
         try:
-            loaded.append((rec, read_s3_json(s3_client, BUCKET_NAME, f"work/{rec['assessmentId']}/extracted.json")))
+            loaded.append((rec, read_s3_json(s3_client, BUCKET_NAME, f"clean/{rec['assessmentId']}/extracted.json")))
         except Exception as err:
             log_warning('Extracted data unavailable', assessmentId=rec.get('assessmentId'), error=str(err))
     return loaded

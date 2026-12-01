@@ -135,11 +135,11 @@ export class AcornApiStack extends Stack {
       actions: ['dynamodb:GetItem', 'dynamodb:Query'],
       resources: [assessmentsTableArn, recordingsByProgramIndexArn],
     }));
-    // Redacted transcripts (clean/) and the per-recording analysis built from them
-    // (work/<id>/extracted.json) — never raw audio or other un-redacted work/ files
+    // Redacted transcripts and the per-recording analysis built from them (both in clean/) —
+    // never raw audio or un-redacted work/ files
     programManagerFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject'],
-      resources: [`${bucketArn}/clean/*`, `${bucketArn}/work/*/extracted.json`],
+      resources: [`${bucketArn}/clean/*`],
     }));
 
     // =========================================================================
@@ -312,7 +312,7 @@ export class AcornApiStack extends Stack {
     }));
     extractorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:PutObject'],
-      resources: [`${bucketArn}/work/*`],
+      resources: [`${bucketArn}/clean/*/extracted.json`],
     }));
     extractorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem', 'dynamodb:PutItem'],
@@ -352,10 +352,11 @@ export class AcornApiStack extends Stack {
       actions: ['bedrock:InvokeModel'],
       resources: [claudeInferenceProfileArn, ...claudeModelArns],
     }));
-    // Redacted transcripts only (clean/*/redacted.txt) — never raw audio or the PII token map
+    // Anonymized files only: redacted transcripts and analysis notes — never raw audio, work/
+    // or the PII token map
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject'],
-      resources: [`${bucketArn}/clean/*/redacted.txt`],
+      resources: [`${bucketArn}/clean/*/redacted.txt`, `${bucketArn}/clean/*/extracted.json`],
     }));
 
     // Recordings: list a program's recordings, mark them reported
@@ -367,10 +368,6 @@ export class AcornApiStack extends Stack {
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:Query', 'dynamodb:Scan'],
       resources: [programsTableArn],
-    }));
-    reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'],
-      resources: [`${bucketArn}/work/*`],
     }));
     reportGeneratorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:PutObject', 's3:GetObject'],
@@ -444,6 +441,15 @@ export class AcornApiStack extends Stack {
       programManagerFn,
     });
 
+    // Decision: 90-day log retention | logs can hold recording ids and error details; keeping
+    //   them forever adds cost and exposure. Set on each function's CDK-managed log group
+    //   (feature flag useCdkManagedLogGroup), so the existing groups are updated in place.
+    for (const fn of [uploadValidatorFn, programManagerFn, transcribeStarterFn, transcribeHandlerFn, translatorFn, redactorFn, extractorFn, reportGeneratorFn, notifierFn, evaluatorFn]) {
+      const cfnLogGroup = fn.logGroup.node.defaultChild as logs.CfnLogGroup | undefined;
+      if (!cfnLogGroup) throw new Error('Enable the @aws-cdk/aws-lambda:useCdkManagedLogGroup flag (cdk.json) for log retention');
+      cfnLogGroup.retentionInDays = logs.RetentionDays.THREE_MONTHS;
+    }
+
     // =========================================================================
     // CfnOutputs
     // =========================================================================
@@ -507,17 +513,17 @@ export class AcornApiStack extends Stack {
 
     NagSuppressions.addResourceSuppressions(extractorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 clean/* and work/* prefix wildcards required for dynamic object keys (read redacted text, write extracted JSON)',
+      reason: 'S3 clean/* wildcards required for dynamic object keys (read redacted text, write extracted JSON)',
     }], true);
 
     NagSuppressions.addResourceSuppressions(reportGeneratorFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 reports/*, work/* and clean/*/redacted.txt wildcards required for dynamic per-program report keys, per-recording extracted JSON and per-recording redacted transcripts (redacted text only).',
+      reason: 'S3 reports/*, clean/*/redacted.txt and clean/*/extracted.json wildcards required for dynamic per-program report keys and per-recording anonymized files.',
     }], true);
 
     NagSuppressions.addResourceSuppressions(programManagerFn, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'S3 clean/* and work/*/extracted.json wildcards required to read per-recording redacted transcripts and analysis (keys include the recording id)',
+      reason: 'S3 clean/* wildcard required to read per-recording redacted transcripts and analysis (keys include the recording id)',
     }], true);
 
     // API Gateway suppressions

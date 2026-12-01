@@ -146,6 +146,11 @@ class RedactorTests(unittest.TestCase):
         self.assertEqual(redacted, 'spk_0: Hello, can I ask you a few questions about [PII-BUSINESS_NAME-1]?\nspk_1: Yes.')
         self.assertEqual(skipped, 0)
 
+    def test_removed_personal_details_expire_after_90_days(self):
+        _, mappings, _ = self.redact('spk_0: I am Amina Yusuf.', [{'line': 'L1', 'text': 'Amina Yusuf', 'type': 'PERSON'}])
+        days = (mappings[0]['expiresAt'] - __import__('time').time()) / 86400
+        self.assertAlmostEqual(days, 90, delta=0.01)
+
     def test_whole_words_only(self):
         redacted, _, _ = self.redact('spk_0: Ann annoyed the planner Ann.', [{'line': 'L1', 'text': 'Ann', 'type': 'PERSON'}])
         self.assertEqual(redacted, 'spk_0: [PII-PERSON-1] annoyed the planner [PII-PERSON-2].')

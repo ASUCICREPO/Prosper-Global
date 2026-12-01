@@ -12,7 +12,7 @@ WORK=$(mktemp -d)
 
 python -m venv "$WORK/venv"
 PY="$WORK/venv/bin/python"; [ -x "$PY" ] || PY="$WORK/venv/Scripts/python"
-"$PY" -m pip install -q huggingface_hub
+"$PY" -m pip install -q huggingface_hub==0.26.2
 "$PY" - "$WORK/model" "$MODEL" "$REVISION" <<'PYTHON'
 import sys
 from huggingface_hub import snapshot_download

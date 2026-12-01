@@ -18,25 +18,17 @@ phases:
       - echo "=== PRE-BUILD ==="
       - echo "Installing backend dependencies, building and testing..."
       - cd $CODEBUILD_SRC_DIR/backend && npm ci --loglevel=error && npm run build && npm test -- --runInBand && python -m unittest discover -s test -p "test_*.py"
-      - echo "Bootstrapping CDK (idempotent)..."
+      - echo "Checking the CDK bootstrap..."
       - |
         REGION=${AWS_DEFAULT_REGION:-$CDK_DEFAULT_REGION}
-        ACCOUNT_ID=${CDK_DEFAULT_ACCOUNT:-$(aws sts get-caller-identity --query Account --output text)}
-
-        cd $CODEBUILD_SRC_DIR/backend
-
+        # The build role deploys through the CDK bootstrap roles and cannot create them;
+        # deploy.sh tells an administrator how to bootstrap once.
         STACK_STATUS=$(aws cloudformation describe-stacks --stack-name CDKToolkit --region "$REGION" \
           --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "NONE")
-
-        if [ "$STACK_STATUS" = "CREATE_COMPLETE" ] || [ "$STACK_STATUS" = "UPDATE_COMPLETE" ]; then
-          echo "CDK already bootstrapped, skipping..."
-        elif [ "$STACK_STATUS" = "NONE" ]; then
-          echo "CDKToolkit not found, running cdk bootstrap..."
-          cdk bootstrap "aws://$ACCOUNT_ID/$REGION"
-        else
-          echo "CDKToolkit in state: $STACK_STATUS. Attempting bootstrap anyway..."
-          cdk bootstrap "aws://$ACCOUNT_ID/$REGION" || true
-        fi
+        case "$STACK_STATUS" in
+          CREATE_COMPLETE|UPDATE_COMPLETE) echo "CDK is bootstrapped ($STACK_STATUS)." ;;
+          *) echo "ERROR: CDK is not bootstrapped in this account/region ($STACK_STATUS). Run: npx aws-cdk@2.1147.0 bootstrap" >&2; exit 1 ;;
+        esac
 
   build:
     commands:
@@ -67,30 +59,43 @@ phases:
         fi
         echo "Site URL for CORS: $SITE_URL"
 
-        echo "Deploying all stacks..."
-        cdk deploy --all --require-approval never --outputs-file cdk-outputs.json -c siteUrl="$SITE_URL"
+        echo "Deploying the Core, Hosting and Api stacks..."
+        cdk deploy AcornCoreStack AcornHostingStack AcornApiStack --require-approval never \
+          --outputs-file cdk-outputs.json -c siteUrl="$SITE_URL"
 
         echo ""
         echo "=== PUBLISHING THE WEBSITE (S3 + CloudFront) ==="
         bash $CODEBUILD_SRC_DIR/backend/scripts/deploy-frontend.sh
 
+        # Optional Whisper backup (ENABLE_WHISPER is set by deploy.sh). Runs after the website so a
+        # Whisper problem (for example no GPU quota) never blocks the app. The endpoint has no
+        # internet access, so its model is copied into the data bucket first.
+        # Without Whisper the app still works: recordings Transcribe can't read stop with a reason.
+        WHISPER_EXISTS=$(aws cloudformation describe-stacks --stack-name AcornWhisperStack --region "$REGION"           --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "")
+        if [ "${ENABLE_WHISPER:-false}" = "true" ] || [ -n "$WHISPER_EXISTS" ]; then
+          echo ""
+          echo "=== WHISPER BACKUP ==="
+          DATA_BUCKET=$(aws cloudformation describe-stacks --stack-name AcornCoreStack --region "$REGION"             --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" --output text)
+          MODEL_KEY=$(aws s3api list-objects-v2 --bucket "$DATA_BUCKET" --prefix models/whisper-large-v3/             --max-items 1 --query 'Contents[0].Key' --output text 2>/dev/null || echo "None")
+          if [ -z "$MODEL_KEY" ] || [ "$MODEL_KEY" = "None" ]; then
+            echo "Copying the Whisper model into s3://$DATA_BUCKET/models/ (about 3 GB)..."
+            bash $CODEBUILD_SRC_DIR/backend/scripts/upload-whisper-model.sh || echo "WARNING: model upload failed"
+          fi
+          if cdk deploy AcornWhisperStack --exclusively --require-approval never -c siteUrl="$SITE_URL"; then
+            echo "Whisper backup deployed."
+          else
+            echo "WARNING: AcornWhisperStack did not deploy. ACoRN works without it. Most common cause: no"
+            echo "  'ml.g4dn.xlarge for endpoint usage' quota (Service Quotas > Amazon SageMaker)."
+          fi
+        else
+          echo "Whisper backup is off (turn it on with ./deploy.sh --reconfigure)."
+        fi
+
         echo ""
         echo "==========================================="
         echo "  DEPLOYMENT COMPLETE"
         echo "==========================================="
-        echo ""
-        for STACK in AcornCoreStack AcornHostingStack AcornApiStack; do
-          echo "--- $STACK ---"
-          aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
-            --query "Stacks[0].Outputs[*].{Key:OutputKey,Value:OutputValue}" \
-            --output table 2>/dev/null || echo "  (not available)"
-          echo ""
-        done
-
-        echo "Next steps:"
-        echo "  1. Create the first user in the Cognito console (UserPoolId above); there is no sign-up page."
-        echo "  2. Open the website: $SITE_URL"
-        echo "  3. Upload a short audio file to test the pipeline."
+        echo "Website: $SITE_URL"
 
   post_build:
     commands:

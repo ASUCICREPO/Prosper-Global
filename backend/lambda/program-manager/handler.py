@@ -153,7 +153,7 @@ def _get_analysis(event, recording_id):
     if not item:
         return error_response(404, 'Recording not found', event)
     try:
-        extracted = read_s3_json(s3_client, BUCKET_NAME, f'work/{recording_id}/extracted.json')
+        extracted = read_s3_json(s3_client, BUCKET_NAME, f'clean/{recording_id}/extracted.json')
     except s3_client.exceptions.NoSuchKey:
         extracted = None  # not extracted yet (or expired after the 90-day retention)
     return create_response(200, analysis_view(item, extracted), event)

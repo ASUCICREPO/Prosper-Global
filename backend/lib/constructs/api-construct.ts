@@ -40,7 +40,7 @@ export class ApiConstruct extends Construct {
 
     // --- Access log group ---
     const apiAccessLogGroup = new logs.LogGroup(this, 'ApiAccessLogs', {
-      retention: logs.RetentionDays.ONE_MONTH,
+      retention: logs.RetentionDays.THREE_MONTHS,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
