@@ -42,7 +42,7 @@ That is about **$0.04 per minute of audio**. Translation and Claude together are
 | Encryption | One KMS key for the token map ($1 per key) | $1.00 |
 | Website | S3 + CloudFront static site | <$1.00 |
 | Sign-in | Amazon Cognito (first 10,000 monthly active users free) | $0.00 |
-| Logs | CloudWatch Logs (no retention period is set yet) | ~$1–2 |
+| Logs | CloudWatch Logs (kept 90 days) | ~$1–2 |
 | Storage | S3 (audio and working files deleted after 90 days), DynamoDB on demand with point-in-time recovery, Whisper model files | ~$1 |
 | Whisper endpoint at rest | SageMaker async endpoint scaled to zero instances | $0.00 |
 | | **Fixed total** | **~$4/month** |

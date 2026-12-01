@@ -119,8 +119,11 @@ export class StorageConstruct extends Construct {
     });
 
     // --- DynamoDB: Token-Map table (KMS encrypted) ---
+    // Decision: 90-day retention for removed personal details | same period as raw/ and work/;
+    //   the redactor sets expiresAt and DynamoDB TTL deletes the item (usually within 48 hours).
     this.tokenMapTable = new dynamodb.TableV2(this, 'TokenMapTable', {
       partitionKey: { name: 'tokenId', type: dynamodb.AttributeType.STRING },
+      timeToLiveAttribute: 'expiresAt',
       billing: dynamodb.Billing.onDemand(),
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       encryption: dynamodb.TableEncryptionV2.customerManagedKey(this.tokenMapKey),
