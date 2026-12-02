@@ -65,7 +65,7 @@ export function localDay(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** File name with the local date and time in front: "2026-11-23_143012_interview.mp3". */
-export function timestampedFileName(name: string, d: Date = new Date()): string {
-  return `${localDay(d)}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${name}`;
+/** File name with the local date in front: "2026-11-23_interview.mp3". */
+export function datedFileName(name: string, d: Date = new Date()): string {
+  return `${localDay(d)}_${name}`;
 }

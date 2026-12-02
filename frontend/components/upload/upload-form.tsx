@@ -509,7 +509,7 @@ export default function UploadForm({ initialProgramId = '' }: { initialProgramId
             <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" /> What gets sent with each file
           </summary>
           <ul className="mt-2 ml-5 list-disc space-y-1 text-muted-foreground">
-            <li>File name: the original name with the upload date and time in front</li>
+            <li>File name: the original name with the upload date in front</li>
             <li>Program: {program?.name ?? (programName.trim() || '—')}</li>
             <li>Location: {location.trim() || 'detected from the interview'}</li>
             <li>Language: {language ? languageLabel(language) : 'detected automatically'}</li>

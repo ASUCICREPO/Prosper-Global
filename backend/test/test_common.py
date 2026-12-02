@@ -150,6 +150,7 @@ class UploadValidationTests(unittest.TestCase):
         self.uv.s3_client = MagicMock()
         self.uv.s3_client.generate_presigned_url.return_value = 'https://signed'
         self.uv.dynamodb.Table.return_value.put_item.side_effect = None
+        self.uv.dynamodb.Table.return_value.query.return_value = {'Items': []}
         body = self.body(metadata={'location': 'Goma', 'uploadedBy': 'Someone Else'})
         event = {
             'httpMethod': 'POST', 'body': json.dumps(body),
@@ -161,6 +162,54 @@ class UploadValidationTests(unittest.TestCase):
                      if 'assessmentId' in c.kwargs['Item']][0]
         self.assertEqual((recording['uploadedBy'], recording['uploadedByEmail'], recording['uploadedBySub']),
                          ('Jenny', 'jenny@example.org', 'u-1'))
+
+    def _upload_event(self, **body_overrides):
+        return {
+            'httpMethod': 'POST', 'body': json.dumps(self.body(**body_overrides)),
+            'requestContext': {'authorizer': {'claims': {'sub': 'u-1', 'email': 'jenny@example.org', 'name': 'Jenny'}}},
+        }
+
+    def test_duplicate_file_name_in_same_program_is_rejected(self):
+        self.uv.dynamodb = MagicMock()
+        self.uv.s3_client = MagicMock()
+        self.uv.s3_client.generate_presigned_url.return_value = 'https://signed'
+        self.uv.dynamodb.Table.return_value.query.return_value = {'Items': [{'assessmentId': 'existing'}]}
+        res = self.uv.lambda_handler(self._upload_event(), None)
+        self.assertEqual(res['statusCode'], 409)
+        self.assertEqual(json.loads(res['body'])['message'], "A file named 'a.mp3' was already uploaded to this program.")
+        recording_puts = [c for c in self.uv.dynamodb.Table.return_value.put_item.call_args_list
+                          if 'assessmentId' in c.kwargs['Item']]
+        self.assertEqual(recording_puts, [])  # no new recording was written
+        self.uv.s3_client.generate_presigned_url.assert_not_called()
+
+    def test_same_file_name_in_different_program_succeeds(self):
+        self.uv.dynamodb = MagicMock()
+        self.uv.s3_client = MagicMock()
+        self.uv.s3_client.generate_presigned_url.return_value = 'https://signed'
+        self.uv.dynamodb.Table.return_value.query.return_value = {'Items': []}
+        res = self.uv.lambda_handler(self._upload_event(programName='Other Program'), None)
+        self.assertEqual(res['statusCode'], 200)
+
+    def test_different_file_name_in_same_program_succeeds(self):
+        self.uv.dynamodb = MagicMock()
+        self.uv.s3_client = MagicMock()
+        self.uv.s3_client.generate_presigned_url.return_value = 'https://signed'
+        self.uv.dynamodb.Table.return_value.query.return_value = {'Items': []}
+        res = self.uv.lambda_handler(self._upload_event(), None)
+        self.assertEqual(res['statusCode'], 200)
+        query_call = self.uv.dynamodb.Table.return_value.query.call_args
+        self.assertEqual(query_call.kwargs['ExpressionAttributeValues'][':f'], 'a.mp3')
+        self.assertIn('ExpressionAttributeValues', query_call.kwargs)
+
+    def test_duplicate_check_is_scoped_to_the_byProgram_index(self):
+        self.uv.dynamodb = MagicMock()
+        self.uv.s3_client = MagicMock()
+        self.uv.s3_client.generate_presigned_url.return_value = 'https://signed'
+        self.uv.dynamodb.Table.return_value.query.return_value = {'Items': []}
+        self.uv.lambda_handler(self._upload_event(), None)
+        query_call = self.uv.dynamodb.Table.return_value.query.call_args
+        self.assertEqual(query_call.kwargs['IndexName'], 'byProgram')
+        self.assertIn('programId', query_call.kwargs['KeyConditionExpression'])
 
 
 class CallerTests(unittest.TestCase):
