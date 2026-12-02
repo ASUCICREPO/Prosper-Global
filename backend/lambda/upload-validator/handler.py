@@ -156,6 +156,24 @@ def _validation_error(body):
     return None
 
 
+def _duplicate_exists(assessments_table, program_id, file_name):
+    """Whether a recording with this exact file name already exists in this program
+    (byProgram GSI, scoped to one partition — cheap at this product's scale)."""
+    kwargs = {
+        'IndexName': 'byProgram',
+        'KeyConditionExpression': 'programId = :p',
+        'FilterExpression': 'fileName = :f',
+        'ExpressionAttributeValues': {':p': program_id, ':f': file_name},
+    }
+    while True:
+        response = assessments_table.query(**kwargs)
+        if response.get('Items'):
+            return True
+        if not response.get('LastEvaluatedKey'):
+            return False
+        kwargs['ExclusiveStartKey'] = response['LastEvaluatedKey']
+
+
 def _handle_upload(event):
     """Create the recording under its program and return a presigned S3 PUT URL."""
     try:
@@ -172,6 +190,7 @@ def _handle_upload(event):
             return error_response(400, problem, event)
 
         metadata = body.get('metadata', {})
+        file_name = body['fileName'].strip()
         programs_table = dynamodb.Table(PROGRAMS_TABLE)
         program_name = clean_text(body.get('programName'), 120)
         if program_name:
@@ -183,7 +202,10 @@ def _handle_upload(event):
             if not get_program(programs_table, program_id):
                 return error_response(404, 'Program not found', event)
 
-        file_name = body['fileName'].strip()
+        assessments_table = dynamodb.Table(ASSESSMENTS_TABLE)
+        if _duplicate_exists(assessments_table, program_id, file_name):
+            return error_response(409, f"A file named '{file_name}' was already uploaded to this program.", event)
+
         content_type = body['contentType']
         assessment_id = str(uuid.uuid4())
         s3_key = f'raw/{assessment_id}/{file_name}'
@@ -197,7 +219,7 @@ def _handle_upload(event):
         # Decision: Location is optional and set once per upload batch | when it's blank
         #   the extractor detects one location per recording from the interview itself.
         location = clean_text(metadata.get('location'), 200)
-        dynamodb.Table(ASSESSMENTS_TABLE).put_item(Item={
+        assessments_table.put_item(Item={
             'assessmentId': assessment_id,
             'programId': program_id,
             # Recordings uploaded together share a batch → one report version per batch

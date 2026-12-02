@@ -7,7 +7,7 @@
 
 import { getRecording } from '@/lib/services/recordings';
 import { apiClient, ApiError } from '@/lib/api-client';
-import { timestampedFileName } from '@/lib/utils';
+import { datedFileName } from '@/lib/utils';
 import type { UploadMetadata } from '@/types';
 
 interface PresignResponse {
@@ -22,25 +22,12 @@ export function newBatchId(): string {
   return crypto.randomUUID();
 }
 
-/** Names sent in this session, so two files with the same name never get the same stamp. */
-const usedNames = new Set<string>();
-
-function uniqueFileName(name: string): string {
-  const at = new Date();
-  let candidate = timestampedFileName(name, at);
-  while (usedNames.has(candidate)) {
-    at.setSeconds(at.getSeconds() + 1);
-    candidate = timestampedFileName(name, at);
-  }
-  usedNames.add(candidate);
-  return candidate;
-}
-
 /**
  * Upload one audio file tagged with a program name and its upload batch.
  * Decision: the program is a tag | the first upload with a new name creates the
  * program; the same name (any case/spacing) always lands in the same program.
- * The stored file name starts with the upload date and time, so names are unique.
+ * The stored file name starts with the upload date; the backend rejects a second
+ * upload with the same resulting name in the same program.
  */
 export async function uploadRecording(
   file: File,
@@ -52,7 +39,7 @@ export async function uploadRecording(
   const { assessmentId, programId, uploadUrl } = await apiClient.post<PresignResponse>('/upload', {
     programName,
     batchId,
-    fileName: uniqueFileName(file.name),
+    fileName: datedFileName(file.name),
     contentType,
     metadata,
   });
