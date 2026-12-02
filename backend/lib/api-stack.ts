@@ -108,6 +108,11 @@ export class AcornApiStack extends Stack {
       actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:GetItem'],
       resources: [assessmentsTableArn],
     }));
+    // DynamoDB: check for a same-name recording already uploaded to this program (byProgram GSI)
+    uploadValidatorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:Query'],
+      resources: [recordingsByProgramIndexArn],
+    }));
     // DynamoDB: create the program on first use of its name (tag), record the upload's location
     uploadValidatorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
