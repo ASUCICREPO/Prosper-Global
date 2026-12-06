@@ -87,6 +87,21 @@ export class ApiConstruct extends Construct {
       authorizationType: apigateway.AuthorizationType.COGNITO,
     };
 
+    // Decision: Require a non-empty body on POSTs at the gateway | every POST Lambda already
+    //   parses and validates its JSON body (parse_json_body / _validation_error in
+    //   upload-validator, report-generator); this request validator rejects a missing body
+    //   before it reaches Lambda, without duplicating the per-field rules already enforced
+    //   there.
+    const bodyRequired = new apigateway.RequestValidator(this, 'BodyRequiredValidator', {
+      restApi: this.api,
+      validateRequestBody: true,
+      validateRequestParameters: true,
+    });
+    const cognitoAuthWithBody: apigateway.MethodOptions = {
+      ...cognitoAuth,
+      requestValidator: bodyRequired,
+    };
+
     // Authorizer rejections (401/403) and other gateway errors need CORS headers too,
     // otherwise the browser reports a CORS failure instead of "please sign in".
     for (const [id, type] of [
@@ -112,7 +127,7 @@ export class ApiConstruct extends Construct {
 
     // POST /upload
     const uploadResource = this.api.root.addResource('upload');
-    uploadResource.addMethod('POST', uploadIntegration, cognitoAuth);
+    uploadResource.addMethod('POST', uploadIntegration, cognitoAuthWithBody);
 
     // GET /status/{assessmentId}
     const statusResource = this.api.root.addResource('status');
@@ -135,17 +150,18 @@ export class ApiConstruct extends Construct {
     // /programs/{programId}/reports[/{reportId}]
     const programReportsResource = programIdResource.addResource('reports');
     programReportsResource.addMethod('GET', reportIntegration, cognitoAuth);
-    programReportsResource.addMethod('POST', reportIntegration, cognitoAuth);
+    programReportsResource.addMethod('POST', reportIntegration, cognitoAuthWithBody);
     const reportIdResource = programReportsResource.addResource('{reportId}');
     reportIdResource.addMethod('GET', reportIntegration, cognitoAuth);
     // POST /programs/{programId}/reports/{reportId}/retry — rebuild a failed version in place
+    // (no body required: the client sends `{}`)
     reportIdResource.addResource('retry').addMethod('POST', reportIntegration, cognitoAuth);
 
     // POST /programs/{programId}/batches/{batchId}/complete — upload batch closed by the browser
     programIdResource.addResource('batches')
       .addResource('{batchId}')
       .addResource('complete')
-      .addMethod('POST', reportIntegration, cognitoAuth);
+      .addMethod('POST', reportIntegration, cognitoAuthWithBody);
 
     // GET /recordings/{recordingId}/transcript, GET /recordings/{recordingId}/analysis
     const recordingIdResource = this.api.root.addResource('recordings').addResource('{recordingId}');
@@ -153,7 +169,7 @@ export class ApiConstruct extends Construct {
     recordingIdResource.addResource('analysis').addMethod('GET', programIntegration, cognitoAuth);
 
     // POST /pipeline/start — via the upload Lambda: CORS allow-list + idempotent start
-    this.api.root.addResource('pipeline').addResource('start').addMethod('POST', uploadIntegration, cognitoAuth);
+    this.api.root.addResource('pipeline').addResource('start').addMethod('POST', uploadIntegration, cognitoAuthWithBody);
 
     this.apiUrl = this.api.url;
   }

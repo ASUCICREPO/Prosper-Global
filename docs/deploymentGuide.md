@@ -124,7 +124,7 @@ There is no sign-up page. To add a person:
 
 Type `destroy` to confirm. It deletes `AcornWhisperStack` (if deployed), `AcornApiStack`, `AcornHostingStack` and `AcornCoreStack`, the `acorn-deployment` CodeBuild project, the deployment source bucket and the `acorn-codebuild-role` role. **Data-bearing resources are retained**: the data bucket, the DynamoDB tables, the KMS key and the Cognito user pool.
 
-> **Note:** the retained resources have fixed names that conflict with a fresh deployment. To redeploy from scratch, use full cleanup or delete them first.
+> **Note:** CDK gives these retained resources unique auto-generated names, so a fresh deployment does **not** conflict with them — it creates brand-new, empty resources. The real cost of leaving them is that the old data bucket, tables and user pool are silently orphaned: they keep costing money, and every user would need to be re-invited into the new pool. Use full cleanup, or delete them manually, before or after redeploying, to avoid paying for abandoned data.
 
 ### Full cleanup: remove everything, including data
 
@@ -132,7 +132,7 @@ Type `destroy` to confirm. It deletes `AcornWhisperStack` (if deployed), `AcornA
 ./destroy.sh --full
 ```
 
-Type `delete everything` to confirm. It also deletes buckets and tables whose names start with `acorn`, Cognito user pools with `acorn` in the name, and matching log groups.
+Type `delete everything` to confirm. It reads this deployment's exact S3 bucket names, DynamoDB table names, KMS key id and Cognito user pool id from `AcornCoreStack`'s resources before deleting it, then deletes exactly those — never an account-wide scan by name — plus matching CloudWatch log groups. The KMS key is scheduled for deletion after a 7-day waiting period (the AWS minimum); everything else is deleted immediately.
 
 > **Warning**: `--full` permanently deletes interview data, reports and user accounts. Back up anything you need first, and check the account and region it prints. The `CDKToolkit` bootstrap stack is left in place because other CDK applications in the account may use it.
 
@@ -228,7 +228,6 @@ Frontend variables: `deploy-frontend.sh` writes `frontend/.env.production.local`
 | `NEXT_PUBLIC_AWS_REGION` | (deployment region) |
 | `NEXT_PUBLIC_USER_POOL_ID` | `AcornCoreStack` `UserPoolId` |
 | `NEXT_PUBLIC_USER_POOL_CLIENT_ID` | `AcornCoreStack` `UserPoolClientId` |
-| `NEXT_PUBLIC_IDENTITY_POOL_ID` | `AcornCoreStack` `IdentityPoolId` |
 
 > **Important**: these files are git-ignored. Never commit real account, pool or API identifiers.
 

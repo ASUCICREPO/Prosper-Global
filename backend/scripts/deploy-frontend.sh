@@ -20,12 +20,11 @@ output() { # stack key
 API_URL=$(output AcornApiStack ApiUrl)
 USER_POOL_ID=$(output AcornCoreStack UserPoolId)
 USER_POOL_CLIENT_ID=$(output AcornCoreStack UserPoolClientId)
-IDENTITY_POOL_ID=$(output AcornCoreStack IdentityPoolId)
 BUCKET=$(output AcornHostingStack SiteBucketName)
 DISTRIBUTION_ID=$(output AcornHostingStack SiteDistributionId)
 SITE_URL=$(output AcornHostingStack SiteUrl)
 
-for v in API_URL USER_POOL_ID USER_POOL_CLIENT_ID IDENTITY_POOL_ID BUCKET DISTRIBUTION_ID; do
+for v in API_URL USER_POOL_ID USER_POOL_CLIENT_ID BUCKET DISTRIBUTION_ID; do
   if [ -z "${!v}" ] || [ "${!v}" = "None" ]; then
     echo "ERROR: $v not found in stack outputs — deploy the stacks first." >&2
     exit 1
@@ -38,11 +37,11 @@ NEXT_PUBLIC_API_URL=$API_URL
 NEXT_PUBLIC_AWS_REGION=$REGION
 NEXT_PUBLIC_USER_POOL_ID=$USER_POOL_ID
 NEXT_PUBLIC_USER_POOL_CLIENT_ID=$USER_POOL_CLIENT_ID
-NEXT_PUBLIC_IDENTITY_POOL_ID=$IDENTITY_POOL_ID
 EOF
 
-# npm install (not npm ci): ci deletes node_modules first and fails if a dev server holds a file open
-(cd "$FRONTEND" && npm install --no-audit --no-fund --loglevel=error && npx next build)
+# npm ci: this script runs in CI (CodeBuild), so a reproducible, lockfile-exact install is
+# what we want, matching how the backend install already works in buildspec.yml.
+(cd "$FRONTEND" && npm ci --no-audit --no-fund --loglevel=error && npx next build)
 
 echo "Uploading to s3://$BUCKET"
 # Hashed assets: cache for a year. HTML and route data: always revalidate.

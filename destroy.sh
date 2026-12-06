@@ -45,9 +45,10 @@ if [ "$FULL_CLEANUP" = true ]; then
   echo -e "${RED}⚠️  FULL CLEANUP MODE${NC}"
   echo "    This will PERMANENTLY DELETE everything including:"
   echo "    - All CloudFormation stacks"
-  echo "    - DynamoDB tables (assessments, token-map)"
+  echo "    - DynamoDB tables (assessments, programs, token-map)"
   echo "    - S3 buckets (audio files, transcriptions, reports)"
-  echo "    - Cognito user pools (all user accounts)"
+  echo "    - The KMS key (scheduled for deletion after a 7-day waiting period)"
+  echo "    - The Cognito user pool (all user accounts)"
   echo "    - CodeBuild project, IAM role and deployment source bucket"
   echo ""
   echo "    THIS CANNOT BE UNDONE."
@@ -67,6 +68,38 @@ else
   if [ "$CONFIRM" != "destroy" ]; then
     echo "Cancelled."
     exit 0
+  fi
+fi
+
+# ─── Full cleanup: capture this deployment's retained resources ────────────
+# CDK auto-generates physical names for these resources (no fixed "acorn"/"Acorn" prefix
+# we can safely guess at), and several of them (S3 buckets, DynamoDB tables, the KMS key,
+# the Cognito user pool) have RemovalPolicy.RETAIN, so they survive stack deletion. Read
+# their exact physical names from AcornCoreStack's resources now, before it is deleted —
+# scoped to this one deployment, never a global account-wide name scan.
+FOUND_BUCKETS=""
+FOUND_TABLES=""
+FOUND_KEY_ID=""
+FOUND_POOL_ID=""
+if [ "$FULL_CLEANUP" = true ]; then
+  echo ""
+  print_status "Recording this deployment's retained resources (from ${STACK_PREFIX}CoreStack)..."
+  CORE_STACK="${STACK_PREFIX}CoreStack"
+  if aws cloudformation describe-stacks --stack-name "$CORE_STACK" --region "$AWS_REGION" >/dev/null 2>&1; then
+    FOUND_BUCKETS=$(aws cloudformation list-stack-resources --stack-name "$CORE_STACK" --region "$AWS_REGION" \
+      --query "StackResourceSummaries[?ResourceType=='AWS::S3::Bucket'].PhysicalResourceId" --output text 2>/dev/null || echo "")
+    FOUND_TABLES=$(aws cloudformation list-stack-resources --stack-name "$CORE_STACK" --region "$AWS_REGION" \
+      --query "StackResourceSummaries[?contains(ResourceType,'DynamoDB')].PhysicalResourceId" --output text 2>/dev/null || echo "")
+    FOUND_KEY_ID=$(aws cloudformation list-stack-resources --stack-name "$CORE_STACK" --region "$AWS_REGION" \
+      --query "StackResourceSummaries[?ResourceType=='AWS::KMS::Key'].PhysicalResourceId" --output text 2>/dev/null || echo "")
+    FOUND_POOL_ID=$(aws cloudformation list-stack-resources --stack-name "$CORE_STACK" --region "$AWS_REGION" \
+      --query "StackResourceSummaries[?ResourceType=='AWS::Cognito::UserPool'].PhysicalResourceId" --output text 2>/dev/null || echo "")
+    echo "  Buckets: ${FOUND_BUCKETS:-none found}"
+    echo "  Tables: ${FOUND_TABLES:-none found}"
+    echo "  KMS key: ${FOUND_KEY_ID:-none found}"
+    echo "  Cognito pool: ${FOUND_POOL_ID:-none found}"
+  else
+    echo "  $CORE_STACK does not exist; nothing to record (resources may already be gone)."
   fi
 fi
 
@@ -135,9 +168,10 @@ for CURRENT_STACK in "${STACK_PREFIX}WhisperStack" "${STACK_PREFIX}ApiStack" "${
 done
 
 # ─── Full cleanup: delete retained resources ────────────────────────────────
+CLEANUP_FAILURES=0
 if [ "$FULL_CLEANUP" = true ]; then
   echo ""
-  print_status "Cleaning up retained resources..."
+  print_status "Cleaning up this deployment's retained resources..."
 
   # Determine python command
   PYTHON_CMD="python3"
@@ -145,13 +179,17 @@ if [ "$FULL_CLEANUP" = true ]; then
     PYTHON_CMD="python"
   fi
 
-  # Delete S3 buckets with acorn prefix (must empty first, including versions)
+  # Delete exactly the S3 buckets captured from AcornCoreStack before it was destroyed
+  # (must empty first, including versions). Never a wider account-wide name scan — that
+  # could delete another deployment's or another team's bucket.
   echo ""
   echo "  → S3 Buckets"
-  ACORN_BUCKETS=$(aws s3api list-buckets --query "Buckets[?starts_with(Name,'${PREFIX}')].Name" --output text 2>/dev/null || echo "")
-  for BUCKET in $ACORN_BUCKETS; do
+  if [ -z "$FOUND_BUCKETS" ]; then
+    echo "    none recorded — skipping"
+  fi
+  for BUCKET in $FOUND_BUCKETS; do
     echo "    Emptying $BUCKET..."
-    $PYTHON_CMD -c "
+    if $PYTHON_CMD -c "
 import boto3
 s3 = boto3.client('s3', region_name='$AWS_REGION')
 bucket = '$BUCKET'
@@ -169,35 +207,72 @@ try:
     print(f'    ✓ Deleted {bucket}')
 except Exception as e:
     print(f'    ⚠️  {bucket}: {e}')
-" 2>&1 || echo "    (failed — may need manual cleanup)"
+    raise SystemExit(1)
+" 2>&1; then
+      :
+    else
+      echo "    (failed — may need manual cleanup)"
+      CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1))
+    fi
   done
 
-  # Delete DynamoDB tables with acorn prefix
+  # Delete exactly the DynamoDB tables captured from AcornCoreStack (assessments, programs,
+  # token-map — the token-map table holds PII, so this must not silently no-op).
   echo ""
   echo "  → DynamoDB Tables"
-  ACORN_TABLES=$(aws dynamodb list-tables --region "$AWS_REGION" \
-    --query "TableNames[?starts_with(@,'${PREFIX}')]" --output text 2>/dev/null || echo "")
-  for TABLE in $ACORN_TABLES; do
+  if [ -z "$FOUND_TABLES" ]; then
+    echo "    none recorded — skipping"
+  fi
+  for TABLE in $FOUND_TABLES; do
     echo "    Deleting: $TABLE"
-    aws dynamodb delete-table --table-name "$TABLE" --region "$AWS_REGION" 2>/dev/null || echo "    (not found)"
+    if aws dynamodb delete-table --table-name "$TABLE" --region "$AWS_REGION" >/dev/null 2>&1; then
+      echo "    ✓ Deleted $TABLE"
+    else
+      echo "    ⚠️  Could not delete $TABLE (may need manual cleanup)"
+      CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1))
+    fi
   done
 
-  # Delete Cognito user pools with acorn in name
+  # Delete the Cognito user pool captured from AcornCoreStack
   echo ""
-  echo "  → Cognito User Pools"
-  POOLS=$(aws cognito-idp list-user-pools --max-results 20 --region "$AWS_REGION" \
-    --query "UserPools[?contains(Name,'${PREFIX}') || contains(Name,'Acorn')].Id" --output text 2>/dev/null || echo "")
-  for POOL_ID in $POOLS; do
+  echo "  → Cognito User Pool"
+  if [ -z "$FOUND_POOL_ID" ]; then
+    echo "    none recorded — skipping"
+  fi
+  for POOL_ID in $FOUND_POOL_ID; do
     echo "    Deleting pool: $POOL_ID"
     DOMAIN=$(aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" --region "$AWS_REGION" \
       --query 'UserPool.Domain' --output text 2>/dev/null || echo "")
     if [ -n "$DOMAIN" ] && [ "$DOMAIN" != "None" ]; then
       aws cognito-idp delete-user-pool-domain --user-pool-id "$POOL_ID" --domain "$DOMAIN" --region "$AWS_REGION" 2>/dev/null || true
     fi
-    aws cognito-idp delete-user-pool --user-pool-id "$POOL_ID" --region "$AWS_REGION" 2>/dev/null || true
+    if aws cognito-idp delete-user-pool --user-pool-id "$POOL_ID" --region "$AWS_REGION" >/dev/null 2>&1; then
+      echo "    ✓ Deleted $POOL_ID"
+    else
+      echo "    ⚠️  Could not delete $POOL_ID (may need manual cleanup)"
+      CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1))
+    fi
   done
 
-  # Delete CloudWatch log groups
+  # Schedule deletion of the KMS key captured from AcornCoreStack. KMS keys cannot be
+  # deleted immediately — 7 days is the AWS minimum waiting period.
+  echo ""
+  echo "  → KMS Key"
+  if [ -z "$FOUND_KEY_ID" ]; then
+    echo "    none recorded — skipping"
+  fi
+  for KEY_ID in $FOUND_KEY_ID; do
+    echo "    Scheduling deletion of key: $KEY_ID (7-day waiting period, the AWS minimum)"
+    if aws kms schedule-key-deletion --key-id "$KEY_ID" --pending-window-in-days 7 --region "$AWS_REGION" >/dev/null 2>&1; then
+      echo "    ✓ Deletion scheduled for $KEY_ID (will be deleted in 7 days)"
+    else
+      echo "    ⚠️  Could not schedule deletion for $KEY_ID (may need manual cleanup)"
+      CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1))
+    fi
+  done
+
+  # Delete CloudWatch log groups (Lambda and pipeline logs; not data-bearing, so still
+  # matched by name prefix — a stray match here is a missing log, not lost PII)
   echo ""
   echo "  → CloudWatch Log Groups"
   LOG_GROUPS=$(MSYS_NO_PATHCONV=1 aws logs describe-log-groups \
@@ -210,7 +285,11 @@ except Exception as e:
     fi
   done
 
-  print_success "Full resource cleanup complete"
+  if [ "$CLEANUP_FAILURES" -eq 0 ]; then
+    print_success "Full resource cleanup complete"
+  else
+    echo -e "  ${RED}⚠️  $CLEANUP_FAILURES resource(s) could not be deleted — see warnings above.${NC}"
+  fi
 fi
 
 # ─── Clean up CodeBuild project ─────────────────────────────────────────────
@@ -258,15 +337,22 @@ MSYS_NO_PATHCONV=1 aws logs delete-log-group \
 echo ""
 echo "============================================"
 if [ "$FULL_CLEANUP" = true ]; then
-  echo "  ✓ Full destruction complete."
-  echo "    All resources and data have been removed."
+  if [ "$CLEANUP_FAILURES" -eq 0 ]; then
+    echo "  ✓ Full destruction complete."
+    echo "    All resources and data have been removed (the KMS key is scheduled for"
+    echo "    deletion in 7 days, the AWS minimum waiting period)."
+  else
+    echo "  ⚠️  Full destruction finished with $CLEANUP_FAILURES resource(s) NOT deleted."
+    echo "    Check the warnings above and clean those up manually in the AWS console."
+  fi
 else
   echo "  ✓ Stacks destroyed (data preserved)."
-  echo "    Retained resources (tables, buckets, pools) still exist."
+  echo "    Retained resources (tables, buckets, pool) still exist, under new"
+  echo "    CDK-generated names — a fresh deploy will NOT conflict with them, but it will"
+  echo "    create brand-new, empty resources while the old ones keep costing money."
   echo ""
-  echo "    ⚠️  Run './destroy.sh --full' to delete everything."
-  echo "    Retained resources have fixed names that will conflict"
-  echo "    with a fresh deployment."
+  echo "    ⚠️  Run './destroy.sh --full' to delete the old resources, or remove them"
+  echo "    manually, before they run up further storage cost."
 fi
 echo "============================================"
 echo ""

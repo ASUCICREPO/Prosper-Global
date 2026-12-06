@@ -92,6 +92,29 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(view['filters']['locations'], ['Goma'])
 
 
+class AllReportsRouteTests(unittest.TestCase):
+    """GET /reports uses a scoped Query when filtered by program, a Scan only otherwise."""
+
+    def setUp(self):
+        self.rg = load_report_generator()
+
+    def test_programid_filter_queries_instead_of_scanning(self):
+        event = {'httpMethod': 'GET', 'resource': '/reports', 'queryStringParameters': {'programId': 'p1'}}
+        with patch.object(self.rg, '_query_reports', return_value=[]) as query, \
+             patch.object(self.rg, '_scan_reports') as scan:
+            self.rg._handle_api(event)
+        query.assert_called_once_with('p1')
+        scan.assert_not_called()
+
+    def test_no_filter_scans_every_program(self):
+        event = {'httpMethod': 'GET', 'resource': '/reports', 'queryStringParameters': None}
+        with patch.object(self.rg, '_query_reports') as query, \
+             patch.object(self.rg, '_scan_reports', return_value=[]) as scan:
+            self.rg._handle_api(event)
+        scan.assert_called_once()
+        query.assert_not_called()
+
+
 class BatchTests(unittest.TestCase):
     def setUp(self):
         self.rg = load_report_generator()

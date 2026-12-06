@@ -168,9 +168,8 @@ Keep these lists in step: the extractor writes `livelihood` while the report wri
 `claudeModelId` (default `us.anthropic.claude-sonnet-4-6`) is passed to the four functions that call Claude as `CLAUDE_MODEL_ID`. The IAM policy is built from `bedrockRegions` and the model name in `claudeModelArns`, plus the inference-profile ARN. To change the model:
 
 1. Enable the new model in the Bedrock console.
-2. Change `claudeModelId`, and update `bedrockRegions` and the foundation-model ARN pattern in `claudeModelArns` to match the model and its inference profile.
-3. Update `DEFAULT_CLAUDE_MODEL_ID` in `backend/lambda/_common/python/common.py` (used when the variable is absent).
-4. If a model rejects a parameter, adjust `converse_text` in `common.py`, which is the single place that calls the Converse API.
+2. Change `claudeModelId`, and update `bedrockRegions` and the foundation-model ARN pattern in `claudeModelArns` to match the model and its inference profile. This is the single source of truth — every function that calls Claude reads it from the `CLAUDE_MODEL_ID` environment variable.
+3. If a model rejects a parameter, adjust `converse_text` in `common.py`, which is the single place that calls the Converse API.
 
 Other model settings: `BEDROCK_CONFIG` in `common.py` (retries, read timeout) and the per-call `max_tokens` constants at the top of each handler.
 

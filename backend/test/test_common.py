@@ -141,6 +141,10 @@ class UploadValidationTests(unittest.TestCase):
         self.assertIsNone(self.uv._validation_error(self.body(batchId='0b6f6c1e-5a1d-4c55-9a3e-2f4a7d9c1b20')))
         self.assertIn('batchId', self.uv._validation_error(self.body(batchId='../x')))
 
+    def test_file_name_length_is_capped(self):
+        self.assertIsNone(self.uv._validation_error(self.body(fileName='a' * 251 + '.mp3')))  # 255 chars total
+        self.assertIn('255', self.uv._validation_error(self.body(fileName='a' * 252 + '.mp3')))  # 256 chars
+
     def test_upload_requires_signed_in_user(self):
         res = self.uv.lambda_handler({'httpMethod': 'POST', 'body': json.dumps(self.body())}, None)
         self.assertEqual(res['statusCode'], 401)
@@ -279,6 +283,31 @@ class ProgramManagerTests(unittest.TestCase):
         self.assertEqual(view['locations'], ['Bukavu', 'Goma'])
         self.assertEqual((view['recordingCount'], view['processedCount'], view['failedCount'], view['processingCount']), (3, 1, 1, 1))
         self.assertEqual(view['lastUploadAt'], '3')
+
+    def test_list_programs_scans_recordings_once_not_per_program(self):
+        programs_table, assessments_table = MagicMock(), MagicMock()
+        programs_table.scan.return_value = {'Items': [
+            {'programId': 'prg-1', 'sk': 'PROGRAM', 'name': 'A', 'createdAt': '1'},
+            {'programId': 'prg-2', 'sk': 'PROGRAM', 'name': 'B', 'createdAt': '2'},
+        ]}
+        assessments_table.scan.return_value = {'Items': [
+            {'programId': 'prg-1', 'status': 'reported', 'createdAt': '1'},
+            {'programId': 'prg-2', 'status': 'extracted', 'createdAt': '2'},
+            {'programId': 'prg-2', 'status': 'failed', 'createdAt': '3'},
+        ]}
+        self.pm.PROGRAMS_TABLE = 'programs'
+        self.pm.ASSESSMENTS_TABLE = 'assessments'
+        self.pm.dynamodb = MagicMock()
+        self.pm.dynamodb.Table.side_effect = lambda name: {
+            'programs': programs_table, 'assessments': assessments_table,
+        }[name]
+        res = self.pm.lambda_handler({'httpMethod': 'GET', 'resource': '/programs'}, None)
+        body = json.loads(res['body'])
+        by_id = {p['id']: p for p in body['programs']}
+        self.assertEqual(by_id['prg-1']['recordingCount'], 1)
+        self.assertEqual(by_id['prg-2']['recordingCount'], 2)
+        # One Scan for every program's recordings, not one Query per program
+        self.assertEqual(assessments_table.scan.call_count, 1)
 
     def test_unknown_route(self):
         # Programs are created by uploads, so POST /programs is no longer a route

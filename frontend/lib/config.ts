@@ -12,7 +12,6 @@ export const config = {
   awsRegion: process.env.NEXT_PUBLIC_AWS_REGION ?? 'us-east-1',
   userPoolId: process.env.NEXT_PUBLIC_USER_POOL_ID ?? '',
   userPoolClientId: process.env.NEXT_PUBLIC_USER_POOL_CLIENT_ID ?? '',
-  identityPoolId: process.env.NEXT_PUBLIC_IDENTITY_POOL_ID ?? '',
 };
 
 /** Build a full API URL from a relative path. */

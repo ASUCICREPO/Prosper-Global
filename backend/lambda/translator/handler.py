@@ -7,7 +7,6 @@ import boto3
 
 from common import (
     BEDROCK_CONFIG,
-    DEFAULT_CLAUDE_MODEL_ID,
     converse_text,
     log_error,
     log_info,
@@ -21,7 +20,8 @@ from common import (
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+# Set on every function that calls Claude (see claudeModelId in backend/lib/api-stack.ts)
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', '')
 
 s3_client = boto3.client('s3')
 translate_client = boto3.client('translate')

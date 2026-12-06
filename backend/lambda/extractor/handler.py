@@ -25,7 +25,6 @@ import boto3
 import figures
 from common import (
     BEDROCK_CONFIG,
-    DEFAULT_CLAUDE_MODEL_ID,
     clean_location,
     converse_json,
     log_error,
@@ -40,7 +39,8 @@ from common import (
 
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+# Set on every function that calls Claude (see claudeModelId in backend/lib/api-stack.ts)
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', '')
 
 s3_client = boto3.client('s3')
 bedrock_client = boto3.client('bedrock-runtime', config=BEDROCK_CONFIG)

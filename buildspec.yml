@@ -7,11 +7,7 @@ phases:
   install:
     runtime-versions:
       nodejs: 22
-      python: 3.12
-    commands:
-      - echo "Installing AWS CDK CLI..."
-      - npm install -g aws-cdk
-      - cdk --version
+      python: 3.13
 
   pre_build:
     commands:
@@ -50,7 +46,7 @@ phases:
         SITE_URL=$(site_url)
         if [ -z "$SITE_URL" ] || [ "$SITE_URL" = "None" ]; then
           echo "First deploy: creating the Core and Hosting stacks to get the site URL..."
-          cdk deploy AcornCoreStack AcornHostingStack --require-approval never
+          npx cdk deploy AcornCoreStack AcornHostingStack --require-approval never
           SITE_URL=$(site_url)
         fi
         if [ -z "$SITE_URL" ] || [ "$SITE_URL" = "None" ]; then
@@ -60,7 +56,7 @@ phases:
         echo "Site URL for CORS: $SITE_URL"
 
         echo "Deploying the Core, Hosting and Api stacks..."
-        cdk deploy AcornCoreStack AcornHostingStack AcornApiStack --require-approval never \
+        npx cdk deploy AcornCoreStack AcornHostingStack AcornApiStack --require-approval never \
           --outputs-file cdk-outputs.json -c siteUrl="$SITE_URL"
 
         echo ""
@@ -81,7 +77,7 @@ phases:
             echo "Copying the Whisper model into s3://$DATA_BUCKET/models/ (about 3 GB)..."
             bash $CODEBUILD_SRC_DIR/backend/scripts/upload-whisper-model.sh || echo "WARNING: model upload failed"
           fi
-          if cdk deploy AcornWhisperStack --exclusively --require-approval never -c siteUrl="$SITE_URL"; then
+          if npx cdk deploy AcornWhisperStack --exclusively --require-approval never -c siteUrl="$SITE_URL"; then
             echo "Whisper backup deployed."
           else
             echo "WARNING: AcornWhisperStack did not deploy. ACoRN works without it. Most common cause: no"
