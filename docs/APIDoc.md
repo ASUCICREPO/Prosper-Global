@@ -51,7 +51,7 @@ Browsers must call from an allowed origin: the site URL(s) configured at deploym
 
 ## 1) Uploads and Pipeline
 
-A recording is uploaded in three calls: `POST /upload` creates it and returns a presigned URL, the client `PUT`s the audio to S3, and `POST /pipeline/start` starts processing.
+A recording is uploaded in three calls: `POST /upload` creates it and returns a presigned URL, the client `PUT`s the audio to S3, and `POST /pipeline/start` starts processing. The presigned `PUT` URL itself has no size limit, so `POST /pipeline/start` checks the uploaded object's size and rejects (and removes) anything over 500 MB before the pipeline runs — enough for a multi-hour, high-bitrate field interview.
 
 ---
 
@@ -64,7 +64,7 @@ A recording is uploaded in three calls: `POST /upload` creates it and returns a 
 {
   "programName": "string - required unless programId is given; at most 120 characters",
   "programId": "string - existing program id, used when programName is not given",
-  "fileName": "string - required; no '/', '\\' or null characters",
+  "fileName": "string - required; no '/', '\\' or null characters; at most 255 characters",
   "contentType": "string - required; must start with 'audio/'",
   "batchId": "string - optional; 8-64 letters, digits or dashes; recordings with the same value form one upload batch",
   "metadata": {
@@ -143,6 +143,7 @@ The program id is derived from the name: lower-cased, non-letters and non-digits
   - `400 Bad Request` - `assessmentId` is not a valid UUID
   - `401 Unauthorized` - no signed-in user
   - `404 Not Found` - recording not found
+  - `400 Bad Request` - the uploaded file exceeds the 500 MB limit (the object is deleted from S3)
   - `409 Conflict` - the audio object is not in S3 yet ("The audio file didn't finish uploading. Upload it again.")
   - `500 Internal Server Error`
 

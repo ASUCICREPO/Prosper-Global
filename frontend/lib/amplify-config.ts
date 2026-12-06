@@ -13,7 +13,6 @@ Amplify.configure({
     Cognito: {
       userPoolId: config.userPoolId,
       userPoolClientId: config.userPoolClientId,
-      identityPoolId: config.identityPoolId,
       loginWith: { email: true },
     },
   },

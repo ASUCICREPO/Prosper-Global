@@ -52,7 +52,6 @@ import writer
 from common import (
     BEDROCK_CONFIG,
     BATCH_SK_PREFIX,
-    DEFAULT_CLAUDE_MODEL_ID,
     PROCESSED_STATUSES,
     PROGRAM_SK,
     REPORT_SK_PREFIX,
@@ -81,7 +80,8 @@ from common import (
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 PROGRAMS_TABLE = os.environ.get('PROGRAMS_TABLE', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+# Set on every function that calls Claude (see claudeModelId in backend/lib/api-stack.ts)
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', '')
 
 s3_client = boto3.client('s3')
 dynamodb = boto3.resource('dynamodb')
@@ -722,10 +722,10 @@ def _handle_api(event):
         return _get_report_html(event, program_id, params.get('reportId', ''), query.get('format', 'html'))
 
     if resource == '/reports' and method == 'GET':
-        items = _scan_reports()
         filter_program = clean_text(query.get('programId'), 100)
-        if filter_program:
-            items = [i for i in items if i.get('programId') == filter_program]
+        # Scoped to one partition via Query when a program is given; only the "every
+        # program" case needs the full-table Scan.
+        items = _query_reports(filter_program) if filter_program else _scan_reports()
         return create_response(200, {'reports': _sorted_reports(items)}, event)
 
     return error_response(404, 'Route not found', event)

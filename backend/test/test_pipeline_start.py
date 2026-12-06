@@ -38,6 +38,7 @@ def load_upload_validator():
     module.dynamodb = MagicMock()
     module.dynamodb.Table.return_value.get_item.return_value = {'Item': {'assessmentId': RECORDING_ID}}
     module.s3_client = MagicMock()
+    module.s3_client.head_object.return_value = {'ContentLength': 1024}
     module.sfn_client = MagicMock()
     module.sfn_client.exceptions.ExecutionAlreadyExists = _AlreadyExists
     return module
@@ -79,6 +80,13 @@ class PipelineStartTests(unittest.TestCase):
         self.uv.s3_client.head_object.side_effect = self.uv.ClientError({'Error': {'Code': '404'}}, 'HeadObject')
         response = self.uv.lambda_handler(start_event({'assessmentId': RECORDING_ID}), None)
         self.assertEqual(response['statusCode'], 409)
+        self.uv.sfn_client.start_execution.assert_not_called()
+
+    def test_refuses_an_oversized_upload_and_deletes_it(self):
+        self.uv.s3_client.head_object.return_value = {'ContentLength': self.uv.MAX_UPLOAD_SIZE_BYTES + 1}
+        response = self.uv.lambda_handler(start_event({'assessmentId': RECORDING_ID}), None)
+        self.assertEqual(response['statusCode'], 400)
+        self.uv.s3_client.delete_object.assert_called_once()
         self.uv.sfn_client.start_execution.assert_not_called()
 
     def test_rejects_invalid_id_unknown_recording_and_anonymous_callers(self):

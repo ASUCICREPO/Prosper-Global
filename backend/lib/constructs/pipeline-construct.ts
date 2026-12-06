@@ -1,6 +1,7 @@
 import { Duration } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Construct } from 'constructs';
@@ -181,10 +182,22 @@ export class PipelineConstruct extends Construct {
       .next(reportGenerate)
       .next(notify);
 
+    // Decision: ALL-level execution logging to its own log group | failed runs are otherwise
+    //   hard to debug — ALL captures state entry/exit, not just errors, at a cost that's
+    //   negligible next to the Lambdas it orchestrates.
+    const executionLogGroup = new logs.LogGroup(this, 'PipelineLogs', {
+      retention: logs.RetentionDays.THREE_MONTHS,
+    });
+
     this.stateMachine = new sfn.StateMachine(this, 'AcornPipeline', {
       definitionBody: sfn.DefinitionBody.fromChainable(definition),
       timeout: Duration.hours(4),
       tracingEnabled: true,
+      logs: {
+        destination: executionLogGroup,
+        level: sfn.LogLevel.ALL,
+        includeExecutionData: true,
+      },
     });
   }
 }

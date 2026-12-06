@@ -88,11 +88,13 @@ describe('ACoRN Backend Stacks', () => {
     });
   });
 
-  test('CoreStack creates Cognito resources', () => {
+  test('CoreStack creates Cognito resources and no Identity Pool', () => {
     const template = Template.fromStack(coreStack);
     template.resourceCountIs('AWS::Cognito::UserPool', 1);
     template.resourceCountIs('AWS::Cognito::UserPoolClient', 1);
-    template.resourceCountIs('AWS::Cognito::IdentityPool', 1);
+    // No Identity Pool: the app never calls AWS services directly from the browser —
+    // uploads go through presigned URLs issued by upload-validator.
+    template.resourceCountIs('AWS::Cognito::IdentityPool', 0);
   });
 
   test('HostingStack creates no Amplify resources, even with old GitHub context', () => {

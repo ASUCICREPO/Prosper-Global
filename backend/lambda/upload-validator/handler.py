@@ -45,6 +45,9 @@ sfn_client = boto3.client('stepfunctions')
 PRESIGNED_URL_EXPIRY = 3600
 BATCH_ID_PATTERN = re.compile(r'[A-Za-z0-9-]{8,64}')
 ASSESSMENT_ID_PATTERN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+MAX_FILE_NAME_LENGTH = 255
+# Field interviews run several hours; 500 MB covers a long high-bitrate recording with headroom.
+MAX_UPLOAD_SIZE_BYTES = 500 * 1024 * 1024
 
 
 def lambda_handler(event, context):
@@ -82,11 +85,17 @@ def _handle_start_pipeline(event):
             return error_response(404, 'Recording not found', event)
         # Only start when the audio actually arrived (the browser may have lost the upload)
         try:
-            s3_client.head_object(Bucket=BUCKET_NAME, Key=item.get('s3Key', ''))
+            head = s3_client.head_object(Bucket=BUCKET_NAME, Key=item.get('s3Key', ''))
         except ClientError as err:
             if err.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
                 return error_response(409, "The audio file didn't finish uploading. Upload it again.", event)
             raise
+        # The presigned PUT URL has no built-in size limit; reject an oversized upload here,
+        # before it enters the pipeline, and remove the file so it isn't left in raw/.
+        if head.get('ContentLength', 0) > MAX_UPLOAD_SIZE_BYTES:
+            s3_client.delete_object(Bucket=BUCKET_NAME, Key=item.get('s3Key', ''))
+            limit_mb = MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)
+            return error_response(400, f'File exceeds the {limit_mb} MB upload limit', event)
         try:
             result = sfn_client.start_execution(
                 stateMachineArn=STATE_MACHINE_ARN,
@@ -142,6 +151,8 @@ def _validation_error(body):
     metadata = body.get('metadata', {})
     if not isinstance(file_name, str) or not file_name.strip() or any(c in file_name for c in ('/', '\\', '\x00')):
         return 'Provide a valid file name'
+    if len(file_name.strip()) > MAX_FILE_NAME_LENGTH:
+        return f'File name must be {MAX_FILE_NAME_LENGTH} characters or fewer'
     if not isinstance(content_type, str) or not content_type.startswith('audio/'):
         return 'Only audio files can be uploaded'
     if not isinstance(metadata, dict):

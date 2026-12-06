@@ -25,9 +25,7 @@ export class AcornCoreStack extends Stack {
     const storage = new StorageConstruct(this, 'Storage', { allowedOrigins });
 
     // --- Auth ---
-    const auth = new AuthConstruct(this, 'Auth', {
-      dataBucketArn: storage.dataBucket.bucketArn,
-    });
+    const auth = new AuthConstruct(this, 'Auth');
 
     // =========================================================================
     // CfnOutputs
@@ -80,11 +78,6 @@ export class AcornCoreStack extends Stack {
       value: auth.userPoolClient.userPoolClientId,
       exportName: `${this.stackName}-UserPoolClientId`,
     });
-    new cdk.CfnOutput(this, 'IdentityPoolId', {
-      value: auth.identityPool.ref,
-      exportName: `${this.stackName}-IdentityPoolId`,
-    });
-
     // =========================================================================
     // cdk-nag Suppressions
     // =========================================================================
@@ -103,10 +96,5 @@ export class AcornCoreStack extends Stack {
       id: 'AwsSolutions-S1',
       reason: 'This IS the access logs destination bucket — enabling logging on it would create an infinite loop',
     }]);
-
-    NagSuppressions.addResourceSuppressions(auth.authenticatedRole, [{
-      id: 'AwsSolutions-IAM5',
-      reason: 'S3 PutObject scoped to raw/* prefix — wildcard required because upload keys are user-generated',
-    }], true);
   }
 }

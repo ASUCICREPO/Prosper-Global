@@ -32,8 +32,8 @@ DEFAULT_ALLOWED_METHODS = 'OPTIONS,POST,GET'
 # adaptive retries absorb throttling when calls run in parallel.
 BEDROCK_CONFIG = Config(retries={'max_attempts': 8, 'mode': 'adaptive'}, read_timeout=300, connect_timeout=10)
 
-# Default Claude model (cross-region inference profile); overridden per function via env.
-DEFAULT_CLAUDE_MODEL_ID = 'us.anthropic.claude-sonnet-4-6'
+# No default here: the Claude model id has a single source of truth — `claudeModelId` in
+# backend/lib/api-stack.ts — passed to every function that calls Claude as CLAUDE_MODEL_ID.
 
 
 # ─── Logging ────────────────────────────────────────────────────────────────

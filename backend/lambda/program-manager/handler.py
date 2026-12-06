@@ -65,6 +65,25 @@ def program_view(item: dict, recordings: list[dict] | None = None) -> dict:
     return view
 
 
+def _scan_all_recordings(assessments_table):
+    """Every recording, grouped by programId.
+
+    Decision: one Scan instead of one Query per program | listing programs previously ran
+      a byProgram Query for every program, which gets slower as programs grow. A single
+      Scan of the (much smaller) assessments table reads the same data once, regardless
+      of how many programs there are.
+    """
+    by_program = {}
+    kwargs = {}
+    while True:
+        response = assessments_table.scan(**kwargs)
+        for item in response.get('Items', []):
+            by_program.setdefault(item.get('programId', ''), []).append(item)
+        if not response.get('LastEvaluatedKey'):
+            return by_program
+        kwargs['ExclusiveStartKey'] = response['LastEvaluatedKey']
+
+
 def _list_programs(event):
     programs_table = dynamodb.Table(PROGRAMS_TABLE)
     assessments_table = dynamodb.Table(ASSESSMENTS_TABLE)
@@ -80,8 +99,9 @@ def _list_programs(event):
             break
         kwargs['ExclusiveStartKey'] = response['LastEvaluatedKey']
 
+    recordings_by_program = _scan_all_recordings(assessments_table)
     programs = [
-        program_view(item, [recording_view(r) for r in query_program_recordings(assessments_table, item['programId'])])
+        program_view(item, [recording_view(r) for r in recordings_by_program.get(item['programId'], [])])
         for item in items
     ]
     programs.sort(key=lambda p: p.get('lastUploadAt') or p['createdAt'], reverse=True)

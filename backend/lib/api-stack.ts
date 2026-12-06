@@ -73,8 +73,10 @@ export class AcornApiStack extends Stack {
     // =========================================================================
     // Claude model for Bedrock — cross-region inference profile
     // =========================================================================
-    // Sonnet 4.6: this account has an accepted Marketplace agreement for it
-    // (Sonnet 4.5 subscription is blocked by org policy).
+    // Decision: single source of truth here, passed to every Lambda as CLAUDE_MODEL_ID |
+    //   using the model requires Bedrock model access to be enabled for it in the
+    //   deployment account/region (see docs/aws-prerequisites.md) — a one-time setup step
+    //   for whichever account deploys this stack, not specific to any one account.
     const claudeModelId = 'us.anthropic.claude-sonnet-4-6';
     const bedrockRegions = ['us-east-1', 'us-east-2', 'us-west-2'];
 
@@ -531,13 +533,9 @@ export class AcornApiStack extends Stack {
       reason: 'S3 clean/* wildcard required to read per-recording redacted transcripts and analysis (keys include the recording id)',
     }], true);
 
-    // API Gateway suppressions
-    NagSuppressions.addResourceSuppressions(apiConstruct.api, [
-      {
-        id: 'AwsSolutions-APIG2',
-        reason: 'Request validation will be added when Lambda implementations are complete — stub phase',
-      },
-    ], true);
+    // AwsSolutions-APIG2 (request validation) is not suppressed: every POST method now has a
+    // RequestValidator requiring a non-empty body (see ApiConstruct's BodyRequiredValidator);
+    // the per-field rules stay in the Lambda handlers (parse_json_body / _validation_error).
 
     NagSuppressions.addResourceSuppressionsByPath(this,
       `/${this.stackName}/Api/AcornApi/DeploymentStage.prod/Resource`,
@@ -548,10 +546,9 @@ export class AcornApiStack extends Stack {
     );
 
     // Step Functions suppressions
+    // AwsSolutions-SF1 (execution logging) is not suppressed: the state machine now logs
+    // ALL events to CloudWatch (see PipelineConstruct).
     NagSuppressions.addResourceSuppressions(pipeline.stateMachine, [{
-      id: 'AwsSolutions-SF1',
-      reason: 'Step Functions execution logging will be configured when pipeline logic is implemented — stub phase',
-    }, {
       id: 'AwsSolutions-SF2',
       reason: 'X-Ray tracing is enabled via tracingEnabled: true on the state machine',
     }], true);

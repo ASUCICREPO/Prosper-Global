@@ -28,7 +28,6 @@ import boto3
 import location
 from common import (
     BEDROCK_CONFIG,
-    DEFAULT_CLAUDE_MODEL_ID,
     converse_json,
     log_error,
     log_info,
@@ -43,7 +42,8 @@ from common import (
 BUCKET_NAME = os.environ.get('BUCKET_NAME', '')
 ASSESSMENTS_TABLE = os.environ.get('ASSESSMENTS_TABLE', '')
 TOKEN_MAP_TABLE = os.environ.get('TOKEN_MAP_TABLE', '')
-CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', DEFAULT_CLAUDE_MODEL_ID)
+# Set on every function that calls Claude (see claudeModelId in backend/lib/api-stack.ts)
+CLAUDE_MODEL_ID = os.environ.get('CLAUDE_MODEL_ID', '')
 
 # Removed personal details are deleted from the token map after this (DynamoDB TTL)
 TOKEN_MAP_RETENTION_DAYS = 90
