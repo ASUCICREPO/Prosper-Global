@@ -564,6 +564,19 @@ export class AcornApiStack extends Stack {
       }],
     );
 
+    // Account-level API Gateway CloudWatch role (ApiConstruct): AWS's documented approach for
+    // registering this one-time, per-account/region setting is the managed policy
+    // AmazonAPIGatewayPushToCloudWatchLogs — there is no narrower/custom equivalent AWS offers
+    // for this specific account setting, and the role can only be assumed by apigateway.amazonaws.com.
+    NagSuppressions.addResourceSuppressionsByPath(this,
+      `/${this.stackName}/Api/ApiGatewayCloudWatchRole/Resource`,
+      [{
+        id: 'AwsSolutions-IAM4',
+        reason: 'AmazonAPIGatewayPushToCloudWatchLogs is the AWS-documented managed policy for the account-level API Gateway CloudWatch role; no customer-managed equivalent exists for this account setting.',
+        appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs'],
+      }],
+    );
+
     // IAM5 on state machine default policy (Lambda invoke permissions)
     NagSuppressions.addResourceSuppressionsByPath(this,
       `/${this.stackName}/Pipeline/AcornPipeline/Role/DefaultPolicy/Resource`,
