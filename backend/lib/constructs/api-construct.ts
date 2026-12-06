@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
@@ -44,6 +45,23 @@ export class ApiConstruct extends Construct {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
+    // --- Account-level API Gateway CloudWatch role (required once per account/region) ---
+    // Decision: provision this via CDK, not a manual console step | the stage-level execution
+    //   and access logging configured below (loggingLevel, accessLogDestination) needs API
+    //   Gateway's account settings to have a CloudWatch Logs role ARN registered. A brand-new
+    //   AWS account has none, and stage creation then fails with "CloudWatch Logs role ARN must
+    //   be set in account settings". This resource sets it automatically, once, so a deploy into
+    //   any client account works without a manual prerequisite step.
+    const apiGatewayCloudWatchRole = new iam.Role(this, 'ApiGatewayCloudWatchRole', {
+      assumedBy: new iam.ServicePrincipal('apigateway.amazonaws.com'),
+      managedPolicies: [
+        iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AmazonAPIGatewayPushToCloudWatchLogs'),
+      ],
+    });
+    const apiGatewayAccount = new apigateway.CfnAccount(this, 'ApiGatewayAccount', {
+      cloudWatchRoleArn: apiGatewayCloudWatchRole.roleArn,
+    });
+
     // --- REST API ---
     this.api = new apigateway.RestApi(this, 'AcornApi', {
       restApiName: 'ACoRN API',
@@ -73,6 +91,8 @@ export class ApiConstruct extends Construct {
         allowHeaders: ['Content-Type', 'Authorization', 'X-Amz-Date', 'X-Api-Key', 'X-Amz-Security-Token'],
       },
     });
+    // The stage's logging config needs the account-level CloudWatch role to exist first.
+    this.api.node.addDependency(apiGatewayAccount);
 
     // --- Cognito authorizer on every route ---
     // Decision: Cognito User Pool authorizer (ID token in Authorization header) | gives each
