@@ -107,8 +107,20 @@ Deployment is done entirely from AWS CloudShell; nothing needs to be installed o
 There is no sign-up page. To add a person:
 
 1. Open the **Cognito** console → **User pools** → the pool printed by `deploy.sh` (also the `UserPoolId` output of `AcornCoreStack`).
-2. **Create user** → enter their email address → **Send an email invitation**.
-3. They receive a temporary password valid for 7 days and choose a new password on first sign-in.
+2. **Create user** → enter their email address.
+3. Under **Mark email as verified**, leave it checked so they can sign in right away.
+4. Under **Name**, enter their full name (e.g. `Jenny Nguyen`) — ACoRN shows this name (not the email) as the uploader/report author throughout the app, so set it now rather than leaving it blank.
+5. Leave the temporary password option as **Send an email invitation**, then **Create user**.
+6. They receive a temporary password valid for 7 days and choose a new password on first sign-in.
+
+### Editing a user's name after creation
+
+If a user was created without a name, or it needs to change:
+
+1. **Cognito** console → **User pools** → the pool → **Users** tab → select the user.
+2. **User attributes** section → **Edit**.
+3. Set the **Name** field to the correct value → **Save changes**.
+4. The new name takes effect the next time they sign in (it's read from their ID token on each sign-in, not cached from account creation).
 
 ---
 
