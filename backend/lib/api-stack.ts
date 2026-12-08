@@ -105,6 +105,12 @@ export class AcornApiStack extends Stack {
       actions: ['s3:PutObject', 's3:GetObject'],
       resources: [`${bucketArn}/raw/*`, `${bucketArn}/work/*`],
     }));
+    // DeleteObject: _handle_start_pipeline removes an oversized upload from raw/ after
+    // rejecting it (see MAX_UPLOAD_SIZE_BYTES check in handler.py) so it isn't left behind.
+    uploadValidatorFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:DeleteObject'],
+      resources: [`${bucketArn}/raw/*`],
+    }));
     // DynamoDB: create/update recording records
     uploadValidatorFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:GetItem'],
@@ -139,7 +145,9 @@ export class AcornApiStack extends Stack {
       resources: [programsTableArn],
     }));
     programManagerFn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem', 'dynamodb:Query'],
+      // Scan: _list_programs reads every recording once (grouped by programId in Python)
+      // instead of one byProgram Query per program — see _scan_all_recordings in handler.py.
+      actions: ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:Scan'],
       resources: [assessmentsTableArn, recordingsByProgramIndexArn],
     }));
     // Redacted transcripts and the per-recording analysis built from them (both in clean/) —
