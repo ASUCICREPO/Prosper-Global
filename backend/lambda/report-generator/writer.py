@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import figures
 import request_plan
+from common import log_warning
 
 SEVERITIES = ('critical', 'high', 'medium', 'low')
 SECTORS = ('food', 'water', 'health', 'shelter', 'protection', 'education', 'livelihoods', 'other')
@@ -622,10 +623,29 @@ def write(call_model, program_name, scope_label, stats, sources_by_location, foc
         stats = {**stats, 'focus': {'topic': focus, 'interviewsAboutFocus': len(focus_ids), 'interviewsRead': len(all_sources)}}
 
     # Stage 3 — the overall report
-    report = clean_report(call_model(report_prompt(
+    report_args = report_prompt(
         program_name, scope_label, stats, summaries, focus, emphasis,
-        all_needs=bool(request) and plan['mode'] == request_plan.ALL, frequency=plan['frequency']), REPORT_MAX_TOKENS), verifier)
+        all_needs=bool(request) and plan['mode'] == request_plan.ALL, frequency=plan['frequency'])
+    raw_report = call_model(report_args, REPORT_MAX_TOKENS)
+    report = clean_report(raw_report, verifier)
     requests += 1
+    # Claude's reply was valid, complete JSON (converse_json already guarantees that), but its
+    # shape didn't match REPORT_SCHEMA closely enough for clean_report to find any usable
+    # executive summary or findings — a silent, mostly-empty report otherwise. This is sampling
+    # variance in the model's reply, not a parsing bug, so retry once (same pattern converse_json
+    # already uses for a malformed or cut-off reply) before accepting an empty result. Log the raw
+    # reply either way, so a repeat failure is diagnosable instead of invisible.
+    if not report['executiveSummary'] and not report['findings']:
+        log_warning('Report writer returned no executive summary or findings from a valid Claude reply; retrying once',
+                     rawKeys=sorted(raw_report.keys()) if isinstance(raw_report, dict) else type(raw_report).__name__,
+                     rawReply=json.dumps(raw_report, ensure_ascii=False)[:4000])
+        raw_report = call_model(report_args, REPORT_MAX_TOKENS)
+        report = clean_report(raw_report, verifier)
+        requests += 1
+        if not report['executiveSummary'] and not report['findings']:
+            log_warning('Report writer still returned no executive summary or findings after a retry',
+                         rawKeys=sorted(raw_report.keys()) if isinstance(raw_report, dict) else type(raw_report).__name__,
+                         rawReply=json.dumps(raw_report, ensure_ascii=False)[:4000])
 
     # Check — figures in the text against what was said
     checked = check_figures(call_model, report, all_sources, {**stats, 'interviewsRead': len(all_sources)})
