@@ -191,6 +191,7 @@ if [ "$FULL_CLEANUP" = true ]; then
     echo "    Emptying $BUCKET..."
     if $PYTHON_CMD -c "
 import boto3
+from botocore.exceptions import ClientError
 s3 = boto3.client('s3', region_name='$AWS_REGION')
 bucket = '$BUCKET'
 try:
@@ -205,6 +206,15 @@ try:
             s3.delete_objects(Bucket=bucket, Delete={'Objects': objects})
     s3.delete_bucket(Bucket=bucket)
     print(f'    ✓ Deleted {bucket}')
+except ClientError as e:
+    # A DESTROY-policy bucket (e.g. the access-logs bucket) is already gone by the time we get
+    # here: CDK's own auto-delete-objects custom resource removed it when its stack was deleted.
+    # That's success, not a failure to report.
+    if e.response.get('Error', {}).get('Code') == 'NoSuchBucket':
+        print(f'    ✓ {bucket} already deleted (removed with its stack)')
+    else:
+        print(f'    ⚠️  {bucket}: {e}')
+        raise SystemExit(1)
 except Exception as e:
     print(f'    ⚠️  {bucket}: {e}')
     raise SystemExit(1)
