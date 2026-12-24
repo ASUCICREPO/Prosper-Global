@@ -254,6 +254,8 @@ This application was developed by the ASU AI Cloud Innovation Center (CIC) for P
 
 - Jenny Nguyen – UI/UX Designer
 
+- Harsh Tita – Supporting Full Stack Developer
+
 ---
 
 ## License
